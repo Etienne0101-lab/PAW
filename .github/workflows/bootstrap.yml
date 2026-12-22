@@ -16,7 +16,7 @@ jobs:
           rm -rf /tmp/paw-src && mkdir -p /tmp/paw-src
           unzip -o -q /tmp/paw.zip -d /tmp/paw-src
           cp -a /tmp/paw-src/. "$GITHUB_WORKSPACE"/
-          rm -f "$GITHUB_WORKSPACE/.github/workflows/bootstrap.yml"
+          mv "$GITHUB_WORKSPACE/.github/workflows/android.yml" "$GITHUB_WORKSPACE/android-workflow.yml.txt"
       - name: Commit and push
         run: |
           set -euo pipefail
