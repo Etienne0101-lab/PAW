@@ -24,6 +24,7 @@ llama_context* g_ctx = nullptr;
 llama_context_params g_ctx_params{};
 std::string g_model_path;
 std::atomic<bool> g_cancel{false};
+std::atomic<bool> g_loaded{false};  // lock-free: UI polls this during generation
 bool g_backend_ready = false;
 
 std::string jstr(JNIEnv* env, jstring s) {
@@ -54,6 +55,7 @@ std::string json_escape(const std::string& s) {
 
 void free_ctx_locked() { if (g_ctx) { llama_free(g_ctx); g_ctx = nullptr; } }
 void free_all_locked() {
+    g_loaded.store(false);
     free_ctx_locked();
     if (g_model) { llama_model_free(g_model); g_model = nullptr; }
     g_model_path.clear();
@@ -162,6 +164,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeLoad(JNIEnv* env, jobject, jstring
         return to_jstr(env, "Model loaded but context creation failed — reduce context length or threads.");
     }
     g_model_path = path;
+    g_loaded.store(true);
     LOGI("loaded %s ctx=%d threads=%d", path.c_str(), nCtx, nThreads);
     return to_jstr(env, "");
 }
@@ -178,8 +181,9 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeCancel(JNIEnv*, jobject) { g_cance
 
 JNIEXPORT jboolean JNICALL
 Java_com_ecogreen_paw_core_NativeBridge_nativeIsLoaded(JNIEnv*, jobject) {
-    std::lock_guard<std::mutex> lock(g_mu);
-    return g_model && g_ctx ? JNI_TRUE : JNI_FALSE;
+    // Never lock here: generate() holds g_mu for the whole reply and the UI
+    // polls this on every streaming recomposition. Locking froze the UI (ANR).
+    return g_loaded.load() ? JNI_TRUE : JNI_FALSE;
 }
 
 // Apply the model's own GGUF chat template. roles/contents are parallel arrays.
