@@ -200,14 +200,25 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     }
 
     fun deleteModel(m: InstalledModel) {
-        if (engine.loadedPath == m.file.absolutePath) engine.unload()
-        m.file.delete(); File(store.modelsDir, m.file.name + ".part").delete()
-        if (activeModel == m) activeModel = null
-        refreshInstalled(); status = "Deleted ${m.file.name}."
-        PawLog.add("Deleted model ${m.file.name}")
+        // nativeUnload blocks on the generation mutex; never call it on the UI thread.
+        if (engine.loadedPath == m.file.absolutePath) engine.cancel()
+        status = "Deleting ${m.name}…"
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                if (engine.loadedPath == m.file.absolutePath) engine.unload()
+                m.file.delete(); File(store.modelsDir, m.file.name + ".part").delete()
+            }
+            if (activeModel == m) activeModel = null
+            refreshInstalled(); status = "Deleted ${m.file.name}."
+            PawLog.add("Deleted model ${m.file.name}")
+        }
     }
 
     fun loadModel(m: InstalledModel) {
+        if (streaming || agentRunning) {
+            status = "Stop generation first, then load — PAW runs one model sequentially on 8 GB."
+            return
+        }
         val hw = hardware ?: Hardware.probe(appContext).also { hardware = it }
         val (threads, ctx, note) = Hardware.adapt(config, hw)
         adaptNote = note
@@ -229,12 +240,18 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         }
     }
     fun unloadModel() {
-        engine.unload(); status = "Model unloaded. RAM reclaimed."
-        if (!apiRunning) InferenceService.stop(appContext)
+        engine.cancel()
+        status = "Unloading model…"
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { engine.unload() }
+            status = "Model unloaded. RAM reclaimed."
+            if (!apiRunning) InferenceService.stop(appContext)
+        }
     }
     val modelLoaded get() = engine.isLoaded
 
     fun sendChat(text: String, agent: Agent) {
+        if (streaming) { status = "Generation already running — Stop it or wait for it to finish."; return }
         val conv = activeConversation ?: run { newConversation(agent.id); activeConversation!! }
         if (conv.messages.isEmpty()) conv.title = text.take(48)
         conv.agentId = agent.id
