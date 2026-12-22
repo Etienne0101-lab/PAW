@@ -1,0 +1,19 @@
+name: bootstrap
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  push:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and unpack PAW v1.1.0
+        run: |
+          curl -L -o /tmp/paw.zip "https://muse.ai/files/1491641867358004/1648455517030707/620enztt8qdyn8svaguq27ug/paw-v1.1.0.zip"
+          echo "bd7259156147b4bc8ee6ccf75fd48938b7fcbcaed62e524acfe28cc9d73cb6a2  /tmp/paw.zip" | sha256sum -c -
+          unzip -o /tmp/paw.zip -x ".github/*"
+          git config user.name "Etienne0101-lab"
+          git config user.email "ecosparkinnovationsllc@gmail.com"
+          git add -A
+          git commit -m "v1.1.0: OpenForge provider layer wired (catalog/quota/free-pool routing, Developer UI, tests)" || echo "nothing to commit"
+          git push
