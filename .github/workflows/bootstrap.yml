@@ -1,0 +1,29 @@
+name: Bootstrap upload (one-time)
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and unpack PAW v1.0.0
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/paw.zip "https://muse.ai/files/1491641867358004/2301968704053892/h7h5zzrb9pkp4l10s7lewb7x/paw-v1.0.0.zip"
+          echo "f79b17c47949c6601f480b39ca7568efa2314913a0904c7aa6fd07aaf79f72dd  /tmp/paw.zip" | sha256sum -c -
+          rm -rf /tmp/paw-src && mkdir -p /tmp/paw-src
+          unzip -o -q /tmp/paw.zip -d /tmp/paw-src
+          cp -a /tmp/paw-src/. "$GITHUB_WORKSPACE"/
+          rm -f "$GITHUB_WORKSPACE/.github/workflows/bootstrap.yml"
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "Etienne0101-lab"
+          git config user.email "ecosparkinnovationsllc@gmail.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then echo "Nothing to commit"; exit 0; fi
+          git commit -m "PAW v1.0.0 — Pocket AI Workstation: native Android CPU-only llama.cpp inference, model manager, agents, RAG, localhost API, hardware/thermal adaptation, benchmarks"
+          git push
