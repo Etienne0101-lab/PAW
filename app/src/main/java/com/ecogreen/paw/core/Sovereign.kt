@@ -39,7 +39,7 @@ object Providers {
         ProviderPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
             "gemini-3.5-flash-lite",
             "Flash-Lite ~500/day · Gemma ~14,400/day (short prompts)", 500,
-            "https://aistudio.google.com/app/apikey", "Free-tier prompts may be used to improve Google products."),
+            "https://aistudio.google.com/app/apikey", "Free-tier prompts may improve Google products. Paste your PAW_AI key here once — CI smoke-tests it, the app stores it in Keystore."),
         ProviderPreset("cloudflare", "Cloudflare Workers AI",
             "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1",
             "@cf/openai/gpt-oss-20b",

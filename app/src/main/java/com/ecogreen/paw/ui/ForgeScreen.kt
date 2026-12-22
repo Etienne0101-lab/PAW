@@ -1,0 +1,147 @@
+package com.ecogreen.paw.ui
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ecogreen.paw.PawViewModel
+import com.ecogreen.paw.core.ChangeKind
+import com.ecogreen.paw.core.Forge
+import com.ecogreen.paw.core.ForgeModes
+
+@Composable
+fun ForgeScreen(vm: PawViewModel) {
+    var prompt by remember { mutableStateOf("") }
+    var mode by remember { mutableStateOf("Build") }
+    var search by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<String>>(emptyList()) }
+    val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { vm.importForgeZip(it) }
+    }
+
+    LazyColumn(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            SectionTitle("Forge", "Coding workspace: import a project ZIP, edit files, ask AI, review every change before it lands.")
+        }
+        item {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Projects", color = Snow, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    GhostButton("Import ZIP") { zipPicker.launch(arrayOf("application/zip", "*/*")) }
+                }
+                if (vm.forgeProjects.isEmpty())
+                    Text("No projects yet. Export any repo as ZIP (GitHub: Code → Download ZIP) and import it. " +
+                        "Projects stay in app-private storage.", color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+                vm.forgeProjects.forEach { project ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(project.name, color = if (vm.forgeProject == project) Teal else Snow,
+                            fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        GhostButton(if (vm.forgeProject == project) "Open ●" else "Open") {
+                            vm.openForgeProject(project)
+                        }
+                    }
+                }
+            }
+        }
+        if (vm.forgeProject != null) {
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text("Ask Forge", color = Snow, fontWeight = FontWeight.Bold)
+                    Row(Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ForgeModes.modes.forEach { (name, _) ->
+                            GhostButton(if (mode == name) "● $name" else name) { mode = name }
+                        }
+                    }
+                    OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth(),
+                        label = { Text("Task (repo map + relevant files are attached automatically)", color = Mist) },
+                        minLines = 2, maxLines = 5,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Snow, unfocusedTextColor = Snow,
+                            focusedBorderColor = Teal, unfocusedBorderColor = Panel2,
+                            focusedContainerColor = Panel, unfocusedContainerColor = Panel))
+                    PawButton(if (vm.forgeRunning) "Working…" else "Run $mode",
+                        Modifier.fillMaxWidth(), enabled = !vm.forgeRunning && prompt.isNotBlank()) {
+                        vm.runForge(prompt, mode)
+                    }
+                    if (vm.forgeReply.isNotBlank())
+                        Text(vm.forgeReply.take(6000), color = Mist, fontSize = 12.sp, lineHeight = 17.sp)
+                }
+            }
+            if (vm.forgeChanges.isNotEmpty()) {
+                item { Text("Review changes — nothing is written until you accept",
+                    color = Snow, fontWeight = FontWeight.Bold) }
+                items(vm.forgeChanges.toList()) { change ->
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        Text(change.describe(), color = Snow, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        val current = vm.forgeProject?.let { Forge.readText(it, change.path) } ?: ""
+                        Text(change.diffPreview(current).take(3000), color = Mist, fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace, lineHeight = 15.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PawButton(if (change.kind == ChangeKind.DELETE) "Accept delete" else "Accept",
+                                Modifier.weight(1f)) { vm.applyForgeChange(change) }
+                            GhostButton("Reject", Modifier.weight(1f)) { vm.rejectForgeChange(change) }
+                        }
+                    }
+                }
+            }
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text("Files (${vm.forgeFiles.size})", color = Snow, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(search, { search = it }, Modifier.weight(1f),
+                            label = { Text("Search in project", color = Mist) }, singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Snow, unfocusedTextColor = Snow,
+                                focusedBorderColor = Teal, unfocusedBorderColor = Panel2,
+                                focusedContainerColor = Panel, unfocusedContainerColor = Panel))
+                        GhostButton("Search") {
+                            hits = vm.forgeProject?.let { Forge.search(it, search) } ?: emptyList()
+                        }
+                    }
+                    hits.forEach { Text(it, color = Mist, fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace, lineHeight = 15.sp) }
+                }
+            }
+            items(vm.forgeFiles.take(300)) { path ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(path, color = if (vm.forgeOpenPath == path) Teal else Snow,
+                        fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.weight(1f))
+                    GhostButton("Edit") { vm.openForgeFile(path) }
+                }
+            }
+            if (vm.forgeOpenPath.isNotBlank()) {
+                item {
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(vm.forgeOpenPath, color = Snow, fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            PawButton("Save") { vm.saveForgeFile() }
+                        }
+                        OutlinedTextField(vm.forgeOpenContent, { vm.forgeOpenContent = it },
+                            Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 520.dp),
+                            textStyle = LocalTextStyle.current.copy(
+                                fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Snow, unfocusedTextColor = Snow,
+                                focusedBorderColor = Teal, unfocusedBorderColor = Panel2,
+                                focusedContainerColor = Panel, unfocusedContainerColor = Panel))
+                    }
+                }
+            }
+        }
+    }
+}

@@ -56,11 +56,21 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     var quotaInfo by mutableStateOf<KeyQuota?>(null); private set
     var providerNote by mutableStateOf(""); private set
     var usageToday by mutableStateOf<Map<String, Int>>(emptyMap()); private set
+    // Forge workspace (Phase 2)
+    val forgeProjects = mutableStateListOf<File>()
+    var forgeProject by mutableStateOf<File?>(null); private set
+    val forgeFiles = mutableStateListOf<String>()
+    var forgeOpenPath by mutableStateOf(""); private set
+    var forgeOpenContent by mutableStateOf("")
+    var forgeReply by mutableStateOf(""); private set
+    val forgeChanges = mutableStateListOf<ProposedChange>()
+    var forgeRunning by mutableStateOf(false); private set
     private var genJob: Job? = null
 
     init {
         Knowledge.restore(store.docsDir)
         usageToday = store.usageToday()
+        refreshForgeProjects()
         PawLog.add("PAW started · ${NativeBridge.initInfo()}")
         refreshHardware()
         val saved = store.activeModelPath
@@ -82,6 +92,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                         { id -> store.recordUsage(id) }, onPiece)
                 }
                 usageToday = store.usageToday()
+        refreshForgeProjects()
                 if (r.stats.ok && r.text.isNotBlank()) return r.text to r.stats
                 if (!cfg.localFallback) return r.text to r.stats
                 PawLog.add("Sovereign legs exhausted; falling back to on-device model.")
@@ -350,6 +361,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                     }
                 }
                 usageToday = store.usageToday()
+        refreshForgeProjects()
                 if (assistant.content.isEmpty()) assistant.content = result.text
                 stats = result.stats
                 routeLabel = "sovereign · ${result.providerUsed}/${result.modelUsed}"
@@ -472,6 +484,95 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             providerNote = q?.line() ?: "Quota check failed — save a valid OpenRouter key first."
         }
     }
+    fun refreshForgeProjects() {
+        forgeProjects.clear(); forgeProjects.addAll(Forge.listProjects(store.root))
+        if (forgeProject == null) forgeProjects.firstOrNull()?.let { openForgeProject(it) }
+    }
+    fun openForgeProject(project: File) {
+        forgeProject = project
+        forgeFiles.clear()
+        forgeFiles.addAll(Forge.listFiles(project).map { it.relativeTo(project).path })
+        forgeOpenPath = ""; forgeOpenContent = ""; forgeChanges.clear(); forgeReply = ""
+        status = "Forge: ${project.name} · ${forgeFiles.size} files"
+    }
+    fun importForgeZip(uri: Uri) {
+        busy = true; status = "Importing project ZIP…"
+        viewModelScope.launch {
+            val name = queryName(uri) ?: "project.zip"
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        Forge.importZip(store.root, name, input).getOrThrow()
+                    } ?: error("Could not open selected file")
+                }
+            }
+            busy = false
+            result.fold({ project ->
+                refreshForgeProjects(); openForgeProject(project)
+                status = "Imported ${project.name}. Pick a file or ask Forge."
+            }, { status = "Forge import failed: ${it.message}" })
+        }
+    }
+    fun openForgeFile(path: String) {
+        val project = forgeProject ?: return
+        forgeOpenPath = path
+        forgeOpenContent = Forge.readText(project, path)
+        if (forgeOpenContent.isEmpty()) status = "$path is binary, empty, or over the 512 KB editor cap."
+    }
+    fun saveForgeFile() {
+        val project = forgeProject ?: return
+        if (forgeOpenPath.isBlank()) return
+        status = if (Forge.writeText(project, forgeOpenPath, forgeOpenContent))
+            "Saved $forgeOpenPath" else "Save failed: $forgeOpenPath"
+    }
+    fun runForge(prompt: String, mode: String) {
+        val project = forgeProject
+        if (project == null) { status = "Import a project ZIP first."; return }
+        if (forgeRunning || streaming) { status = "Generation already running."; return }
+        forgeRunning = true; forgeReply = ""; forgeChanges.clear()
+        status = "Forge ($mode) thinking…"
+        viewModelScope.launch {
+            val context = withContext(Dispatchers.IO) {
+                buildString {
+                    appendLine(Forge.repoMap(project))
+                    val relevant = Forge.relevantFiles(project, prompt)
+                    val open = if (forgeOpenPath.isNotBlank())
+                        listOf(forgeOpenPath to forgeOpenContent) else emptyList()
+                    (open + relevant).distinctBy { it.first }.take(6).forEach { (path, text) ->
+                        appendLine("\n--- $path ---")
+                        appendLine(text.take(12000))
+                    }
+                }
+            }
+            val system = (ForgeModes.modes.firstOrNull { it.first == mode }?.second
+                ?: ForgeModes.modes[0].second) + "\n\n" + ChangeSets.PROTOCOL
+            val messages = listOf(
+                ChatMessage("system", system),
+                ChatMessage("user", "Project context:\n$context\n\nTask: $prompt"))
+            val (text, stats) = generate(messages, config) { piece ->
+                forgeReply += piece
+            }
+            if (forgeReply.isEmpty()) forgeReply = text
+            forgeChanges.addAll(ChangeSets.parse(forgeReply))
+            forgeRunning = false
+            status = if (stats.ok)
+                "Forge done · ${forgeChanges.size} proposed change(s) to review · ${stats.line()}"
+            else "Forge failed: ${stats.error}"
+        }
+    }
+    fun applyForgeChange(change: ProposedChange) {
+        val project = forgeProject ?: return
+        val result = ChangeSets.apply(project, change)
+        status = result.fold({ it }, { "Apply failed: ${it.message}" })
+        if (result.isSuccess) {
+            forgeChanges.remove(change)
+            forgeFiles.clear()
+            forgeFiles.addAll(Forge.listFiles(project).map { it.relativeTo(project).path })
+            if (forgeOpenPath == change.path) openForgeFile(change.path)
+        }
+    }
+    fun rejectForgeChange(change: ProposedChange) { forgeChanges.remove(change) }
+
     fun runBenchmarkUi() {
         if (!engine.isLoaded) { status = "Load a model before benchmarking."; return }
         busy = true; status = "Benchmarking (measured, greedy, 160 tokens)…"

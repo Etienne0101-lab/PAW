@@ -7,6 +7,9 @@ import com.ecogreen.paw.core.OpenRouter
 import com.ecogreen.paw.core.RemoteModel
 import com.ecogreen.paw.core.GenConfig
 import com.ecogreen.paw.core.Sovereign
+import com.ecogreen.paw.core.ChangeKind
+import com.ecogreen.paw.core.ChangeSets
+import com.ecogreen.paw.core.Forge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,5 +95,35 @@ class CoreTest {
         val withCompanion = Sovereign.legs(cfg, { keys[it] ?: "" }, mapOf("groq" to 100))
         assertEquals("companion", withCompanion.first().preset.id)
         assertTrue(Sovereign.headroomNote(withCompanion, emptyMap()).contains("uncapped"))
+    }
+
+    @Test fun changeSetParseAndApply() {
+        val reply = """
+            Here is the fix.
+            <<<PATCH src/Main.kt>>>
+            <<<OLD>>>
+            val x = 1
+            <<<NEW>>>
+            val x = 2
+            <<<END>>>
+            <<<FILE src/New.kt>>>
+            fun hello() = "hi"
+            <<<END>>>
+            <<<DELETE src/Old.kt>>>
+        """.trimIndent()
+        val changes = ChangeSets.parse(reply)
+        assertEquals(3, changes.size)
+        assertEquals(ChangeKind.PATCH, changes[0].kind)
+        assertEquals("src/Main.kt", changes[0].path)
+        val dir = java.nio.file.Files.createTempDirectory("forge-test").toFile()
+        Forge.writeText(dir, "src/Main.kt", "val x = 1\n")
+        Forge.writeText(dir, "src/Old.kt", "old\n")
+        changes.forEach { assertTrue(ChangeSets.apply(dir, it).isSuccess) }
+        assertEquals("val x = 2\n", Forge.readText(dir, "src/Main.kt"))
+        assertTrue(Forge.readText(dir, "src/New.kt").contains("hello"))
+        assertEquals("", Forge.readText(dir, "src/Old.kt"))
+        // Traversal is refused.
+        assertTrue(!Forge.writeText(dir, "../escape.txt", "x"))
+        dir.deleteRecursively()
     }
 }

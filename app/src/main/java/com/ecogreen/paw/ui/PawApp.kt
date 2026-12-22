@@ -28,6 +28,7 @@ enum class Screen(val label: String, val icon: ImageVector) {
     CHAT("Chat", Icons.Default.ChatBubbleOutline),
     MODELS("Models", Icons.Default.Memory),
     AGENTS("Agents", Icons.Default.Groups),
+    FORGE("Forge", Icons.Default.Code),
     HARDWARE("Hardware", Icons.Default.Speed),
     KNOWLEDGE("Knowledge", Icons.Default.MenuBook),
     DEV("Developer", Icons.Default.Terminal)
@@ -116,6 +117,7 @@ fun PawApp(vm: PawViewModel) {
                         onSpeak = { text -> tts?.speak(text.take(1200), TextToSpeech.QUEUE_FLUSH, null, "paw") })
                     Screen.MODELS -> ModelsScreen(vm) { modelPicker.launch(arrayOf("*/*")) }
                     Screen.AGENTS -> AgentsScreen(vm)
+                    Screen.FORGE -> ForgeScreen(vm)
                     Screen.HARDWARE -> HardwareScreen(vm)
                     Screen.KNOWLEDGE -> KnowledgeScreen(vm) { docPicker.launch(arrayOf("*/*")) }
                     Screen.DEV -> DevScreen(vm)
