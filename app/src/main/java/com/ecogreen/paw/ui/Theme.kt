@@ -79,7 +79,7 @@ fun SectionTitle(title: String, subtitle: String = "") {
 }
 
 @Composable
-fun PawButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun PawButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     Button(onClick, modifier, enabled = enabled,
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Teal, contentColor = Ink)) {
@@ -88,7 +88,7 @@ fun PawButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifi
 }
 
 @Composable
-fun GhostButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun GhostButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     OutlinedButton(onClick, modifier, enabled = enabled, shape = RoundedCornerShape(14.dp)) {
         Text(text, color = Teal, fontWeight = FontWeight.SemiBold)
     }
