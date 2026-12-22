@@ -1,0 +1,397 @@
+package com.ecogreen.paw
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.ecogreen.paw.core.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+class PawApplication : Application()
+
+class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
+    override val appContext: Context = app
+    override val store = Store(app)
+    val engine = InferenceEngine()
+    val server = LocalApiServer(this, engine)
+
+    override var config by mutableStateOf(store.config); private set
+
+    var hardware by mutableStateOf<HardwareReport?>(null); private set
+    var uiTick by mutableIntStateOf(0); private set
+    var status by mutableStateOf("Ready. Download a model to begin — SmolLM2 360M is the fastest first run.")
+    var busy by mutableStateOf(false); private set
+    var streaming by mutableStateOf(false); private set
+    var lastStats by mutableStateOf<GenStats?>(null); private set
+    var adaptNote by mutableStateOf(""); private set
+
+    val conversations = mutableStateListOf<Conversation>().apply { addAll(store.loadConversations()) }
+    var activeConversation by mutableStateOf<Conversation?>(conversations.firstOrNull())
+    val agents = mutableStateListOf<Agent>().apply { addAll(store.loadAgents()) }
+    val memories = mutableStateListOf<MemoryNote>().apply { addAll(store.loadMemories()) }
+    val benchmarks = mutableStateListOf<BenchResult>().apply { addAll(store.loadBenchmarks()) }
+    val installed = mutableStateListOf<InstalledModel>().apply { addAll(store.installedModels()) }
+    var activeModel by mutableStateOf<InstalledModel?>(null); private set
+    var downloadProgress by mutableStateOf<DownloadProgress?>(null); private set
+    var downloadingId by mutableStateOf<String?>(null); private set
+    private val downloadCancel = AtomicBoolean(false)
+    var apiRunning by mutableStateOf(false); private set
+    var httpConfirmed by mutableStateOf(false)
+    val agentSteps = mutableStateListOf<AgentStep>()
+    var agentRunning by mutableStateOf(false); private set
+    var optimizerReport by mutableStateOf(""); private set
+    private var genJob: Job? = null
+
+    init {
+        Knowledge.restore(store.docsDir)
+        PawLog.add("PAW started · ${NativeBridge.initInfo()}")
+        refreshHardware()
+        val saved = store.activeModelPath
+        activeModel = installed.firstOrNull { it.file.absolutePath == saved } ?: installed.firstOrNull()
+        if (conversations.isEmpty()) newConversation()
+        viewModelScope.launch {
+            while (true) { delay(4000); refreshHardware() }
+        }
+    }
+
+    // PawRuntime
+    override suspend fun generate(messages: List<ChatMessage>, cfg: GenConfig,
+                                  onPiece: (String) -> Unit): Pair<String, GenStats> {
+        if (cfg.cloudEnabled && !cfg.offlineMode && store.cloudApiKey.isNotBlank() && cfg.cloudModel.isNotBlank()) {
+            return withContext(Dispatchers.IO) {
+                CloudClient.chat(cfg.cloudBaseUrl, store.cloudApiKey, cfg.cloudModel, messages, cfg, onPiece)
+            }
+        }
+        return engine.generateBlocking(messages, cfg, onPiece)
+    }
+    override suspend fun runBenchmark(): BenchResult = benchmarkInternal()
+
+    fun statusHint(msg: String) { status = msg }
+    fun refreshHardware() { hardware = Hardware.probe(appContext) }
+    fun updateConfig(mut: (GenConfig) -> Unit) {
+        val c = config.copy(); mut(c); config = c; store.config = c
+    }
+    fun applyProfile(p: Profile) = updateConfig {
+        it.profile = p
+        if (p != Profile.CUSTOM) { it.threads = p.threads; it.ctx = p.ctx; it.batch = p.batch }
+    }
+
+    fun newConversation(agentId: String = "general") {
+        val c = Conversation(agentId = agentId)
+        conversations.add(0, c); activeConversation = c; persistConversations()
+    }
+    fun persistConversations() = store.saveConversations(conversations)
+    fun deleteConversation(c: Conversation) {
+        conversations.remove(c)
+        if (activeConversation == c) activeConversation = conversations.firstOrNull()
+        if (conversations.isEmpty()) newConversation() else persistConversations()
+    }
+    fun persistAgents() = store.saveAgents(agents)
+    fun persistMemories() = store.saveMemories(memories)
+
+    fun refreshInstalled() {
+        installed.clear(); installed.addAll(store.installedModels())
+        if (activeModel == null) activeModel = installed.firstOrNull()
+    }
+
+    fun downloadCatalog(m: CatalogModel) {
+        if (config.offlineMode) { status = "Offline mode is on — downloads disabled."; return }
+        download(m.url, File(store.modelsDir, m.fileName), m.id, m.license)
+    }
+    fun downloadUrl(url: String, fileName: String) {
+        if (config.offlineMode) { status = "Offline mode is on — downloads disabled."; return }
+        download(url, File(store.modelsDir, fileName.substringAfterLast("/")), fileName, "see source")
+    }
+    private fun download(url: String, dest: File, id: String, license: String) {
+        if (downloadingId != null) { status = "A download is already running."; return }
+        downloadCancel.set(false); downloadingId = id; busy = true
+        status = "Downloading ${dest.name} · license: $license"
+        viewModelScope.launch {
+            val result = Downloader.download(url, dest, downloadCancel) { p ->
+                downloadProgress = p
+                status = "Downloading ${dest.name}: ${fmtBytes(p.doneBytes)} / ${fmtBytes(p.totalBytes)} " +
+                    "(${fmtBytes(p.bytesPerSec.toLong())}/s)"
+            }
+            downloadingId = null; downloadProgress = null; busy = false
+            result.fold({ file ->
+                inspectAndRegister(file)
+                status = "Installed ${file.name}. Tap Load to run it on-device."
+            }, { e -> status = "Download failed: ${e.message}" })
+            refreshInstalled()
+        }
+    }
+    fun cancelDownload() { downloadCancel.set(true) }
+
+    private suspend fun inspectAndRegister(file: File) = withContext(Dispatchers.IO) {
+        val info = NativeBridge.inspect(file.absolutePath)
+        val meta = InstalledModel(
+            file, Store.sha256(file), info.optString("desc"), info.optString("arch"),
+            info.optLong("nParams"), info.optInt("nCtxTrain"))
+        store.saveModelMeta(meta)
+        if (!info.optBoolean("ok")) PawLog.add("Inspect warning for ${file.name}: ${info.optString("error")}")
+        else PawLog.add("Inspected ${file.name}: ${meta.desc} · ${meta.nParams / 1_000_000}M params · train ctx ${meta.nCtxTrain}")
+    }
+
+    fun importModel(uri: Uri) {
+        busy = true; status = "Importing model…"
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = queryName(uri) ?: "imported-model.gguf"
+                    require(name.endsWith(".gguf", true)) { "Only .gguf files can be imported." }
+                    val dest = File(store.modelsDir, name)
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { input.copyTo(it) }
+                    } ?: error("Could not open selected file")
+                    check(Store.isGguf(dest)) { dest.delete(); "Selected file is not GGUF." }
+                    dest
+                }
+            }
+            busy = false
+            result.fold({ file -> inspectAndRegister(file); refreshInstalled(); status = "Imported ${file.name}." },
+                { status = "Import failed: ${it.message}" })
+        }
+    }
+
+    fun importDocument(uri: Uri) {
+        busy = true; status = "Importing document…"
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = queryName(uri) ?: "document.txt"
+                    val dest = File(store.docsDir, name)
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { input.copyTo(it) }
+                    } ?: error("Could not open selected file")
+                    val text = Knowledge.extractText(dest)
+                    if (text.isBlank()) {
+                        if (name.endsWith(".pdf", true))
+                            "Stored $name. PDF text extraction is not in v1 — export to .txt/.md/.docx for RAG (see Limitations)."
+                        else "Stored $name but no extractable text found."
+                    } else {
+                        val n = Knowledge.ingest(name, text)
+                        Knowledge.persist(store.docsDir)
+                        "Indexed $name into $n chunks for local RAG."
+                    }
+                }
+            }
+            busy = false
+            status = result.getOrElse { "Document import failed: ${it.message}" }
+        }
+    }
+    private fun queryName(uri: Uri): String? {
+        appContext.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) return c.getString(idx)
+        }
+        return uri.lastPathSegment?.substringAfterLast("/")
+    }
+
+    fun deleteModel(m: InstalledModel) {
+        if (engine.loadedPath == m.file.absolutePath) engine.unload()
+        m.file.delete(); File(store.modelsDir, m.file.name + ".part").delete()
+        if (activeModel == m) activeModel = null
+        refreshInstalled(); status = "Deleted ${m.file.name}."
+        PawLog.add("Deleted model ${m.file.name}")
+    }
+
+    fun loadModel(m: InstalledModel) {
+        val hw = hardware ?: Hardware.probe(appContext).also { hardware = it }
+        val (threads, ctx, note) = Hardware.adapt(config, hw)
+        adaptNote = note
+        val peak = Catalog.estimatePeakBytes(m.bytes, ctx)
+        if (peak > hw.availRam && !hw.lowMemory) {
+            status = "Refusing to load: estimated peak ${fmtBytes(peak)} exceeds free RAM ${fmtBytes(hw.availRam)}. " +
+                "Reduce context or pick a smaller quant."
+            return
+        }
+        busy = true; status = "Loading ${m.name} (CPU-only, $threads threads, ctx $ctx)…"
+        viewModelScope.launch {
+            val err = withContext(Dispatchers.IO) { engine.load(m.file, config, threads, ctx) }
+            busy = false
+            if (err.isEmpty()) {
+                activeModel = m; store.activeModelPath = m.file.absolutePath
+                status = "Loaded ${m.name} · $threads threads · ctx $ctx" + if (note.isNotBlank()) " · $note" else ""
+                InferenceService.start(appContext)
+            } else status = "Load failed: $err"
+        }
+    }
+    fun unloadModel() {
+        engine.unload(); status = "Model unloaded. RAM reclaimed."
+        if (!apiRunning) InferenceService.stop(appContext)
+    }
+    val modelLoaded get() = engine.isLoaded
+
+    fun sendChat(text: String, agent: Agent) {
+        val conv = activeConversation ?: run { newConversation(agent.id); activeConversation!! }
+        if (conv.messages.isEmpty()) conv.title = text.take(48)
+        conv.agentId = agent.id
+        conv.messages += ChatMessage("user", text)
+        val assistant = ChatMessage("assistant", "")
+        conv.messages += assistant
+        conv.updated = System.currentTimeMillis()
+        persistConversations()
+        streaming = true
+        genJob = viewModelScope.launch {
+            val context = buildContext(agent, text)
+            val history = conv.messages.dropLast(1).takeLast(24)
+            val messages = listOf(ChatMessage("system", agent.systemPrompt +
+                if (context.isNotBlank()) "\n\n$context" else "")) +
+                history.filter { it.role != "system" }
+            var stats: GenStats? = null
+            val useCloud = config.cloudEnabled && !config.offlineMode &&
+                store.cloudApiKey.isNotBlank() && config.cloudModel.isNotBlank()
+            if (useCloud) {
+                val (full, s) = withContext(Dispatchers.IO) {
+                    CloudClient.chat(config.cloudBaseUrl, store.cloudApiKey, config.cloudModel, messages, config) { piece ->
+                        assistant.content += piece; bump(conv)
+                    }
+                }
+                if (assistant.content.isEmpty()) assistant.content = full
+                stats = s
+            } else {
+                engine.generate(messages, config).collect { ev ->
+                    when (ev) {
+                        is GenEvent.Piece -> { assistant.content += ev.text; bump(conv) }
+                        is GenEvent.Done -> stats = ev.stats
+                    }
+                }
+            }
+            val s = stats
+            if (s != null) {
+                lastStats = s
+                val final = ChatMessage("assistant",
+                    if (assistant.content.isBlank() && !s.ok) "⚠ ${s.error}" else assistant.content,
+                    stats = (if (useCloud) "cloud · " else "on-device · ") + s.line())
+                conv.messages[conv.messages.lastIndex] = final
+                status = final.stats
+            }
+            agent.runs++; persistAgents()
+            conv.updated = System.currentTimeMillis()
+            persistConversations(); streaming = false; bump(conv)
+        }
+    }
+    private fun bump(conv: Conversation) {
+        uiTick++ // streaming token arrived: force chat recomposition
+        // Reassign to trigger recomposition of message list readers.
+        val idx = conversations.indexOf(conv)
+        if (idx >= 0) { conversations[idx] = conv }
+        activeConversation = conv
+    }
+    fun stopGeneration() { engine.cancel(); status = "Stopping generation…" }
+
+    private fun buildContext(agent: Agent, query: String): String = buildString {
+        if (agent.useMemory && memories.isNotEmpty()) {
+            appendLine("User-approved memories (local only):")
+            memories.take(20).forEach { appendLine("- [${it.kind}] ${it.text}") }
+        }
+        if (agent.useRag) append(Knowledge.contextBlock(query))
+    }
+
+    fun runAgentWorkflow(objective: String, lead: Agent) {
+        if (agentRunning) return
+        agentRunning = true; agentSteps.clear()
+        status = "Agent workflow running (sequential scheduling)…"
+        viewModelScope.launch {
+            val result = runCatching {
+                Orchestrator.run(objective, agents.toList(), lead, this@PawViewModel, httpConfirmed) { step ->
+                    val idx = agentSteps.indexOfFirst { it.agent == step.agent && it.task == step.task }
+                    if (idx >= 0) agentSteps[idx] = step else agentSteps += step
+                }
+            }
+            agentRunning = false; persistAgents()
+            status = result.fold({ "Workflow complete — ${agentSteps.size} steps." },
+                { "Workflow failed: ${it.message}" })
+        }
+    }
+
+    suspend fun benchmarkInternal(): BenchResult {
+        check(engine.isLoaded) { "Load a model before benchmarking." }
+        val hw = Hardware.probe(appContext)
+        val prompt = listOf(
+            ChatMessage("system", "You are a benchmark. Answer concisely."),
+            ChatMessage("user", "Explain in about 120 words why CPU inference on a phone is memory-bandwidth bound."))
+        val (_, stats) = engine.generateBlocking(prompt, config.copy(maxTokens = 160, temperature = 0f)) {}
+        val result = BenchResult(System.currentTimeMillis(),
+            engine.loadedPath.substringAfterLast("/"), engine.loadedThreads, engine.loadedCtx,
+            stats.ttftMs, stats.tokensPerSec, stats.promptTps, stats.generatedTokens,
+            hw.thermal, hw.batteryPct)
+        benchmarks.add(0, result); store.saveBenchmarks(benchmarks)
+        PawLog.add("Benchmark: ${stats.line()} · thermal ${hw.thermal} · battery ${hw.batteryPct}%")
+        return result
+    }
+    fun runBenchmarkUi() {
+        if (!engine.isLoaded) { status = "Load a model before benchmarking."; return }
+        busy = true; status = "Benchmarking (measured, greedy, 160 tokens)…"
+        viewModelScope.launch {
+            val r = runCatching { benchmarkInternal() }
+            busy = false
+            status = r.fold({ "Benchmark: ${"%.1f".format(it.tokensPerSec)} tok/s · TTFT ${"%.0f".format(it.ttftMs)} ms · thermal ${it.thermal}" },
+                { "Benchmark failed: ${it.message}" })
+        }
+    }
+
+    /** Controlled self-optimization: benchmark thread counts, recommend, apply only on tap. */
+    fun runOptimizer() {
+        val m = activeModel
+        if (m == null) { status = "Select/load a model before optimizing."; return }
+        busy = true; optimizerReport = "Benchmarking thread counts on your silicon…"
+        viewModelScope.launch {
+            val report = StringBuilder()
+            val original = config.copy()
+            var bestThreads = original.threads; var bestTps = -1.0
+            for (threads in listOf(2, 3, 4, 6)) {
+                val hw = Hardware.probe(appContext)
+                if (hw.thermal.startsWith("HOT") || hw.thermal.startsWith("CRITICAL")) {
+                    report.appendLine("Stopped at $threads threads: thermal ${hw.thermal}. Let the phone cool.")
+                    break
+                }
+                val err = withContext(Dispatchers.IO) { engine.load(m.file, original, threads, original.ctx) }
+                if (err.isNotEmpty()) { report.appendLine("$threads threads: load failed ($err)"); continue }
+                val r = runCatching { benchmarkInternal() }.getOrNull()
+                if (r != null) {
+                    report.appendLine("$threads threads: ${"%.1f".format(r.tokensPerSec)} tok/s · TTFT ${"%.0f".format(r.ttftMs)} ms · ${r.thermal}")
+                    if (r.tokensPerSec > bestTps) { bestTps = r.tokensPerSec; bestThreads = threads }
+                }
+            }
+            // Restore original configuration (rollback) until user applies.
+            withContext(Dispatchers.IO) { engine.load(m.file, original, original.threads, original.ctx) }
+            report.appendLine("Recommendation: $bestThreads threads (${"%.1f".format(bestTps)} tok/s measured). " +
+                "Original ${original.threads}-thread config restored — tap Apply to keep the recommendation.")
+            optimizerReport = report.toString()
+            busy = false; status = "Optimizer finished. Recommendation: $bestThreads threads."
+            pendingOptimizerThreads = bestThreads
+        }
+    }
+    var pendingOptimizerThreads by mutableStateOf<Int?>(null); private set
+    fun applyOptimizer() {
+        val t = pendingOptimizerThreads ?: return
+        updateConfig { it.threads = t; it.profile = Profile.CUSTOM }
+        activeModel?.let { loadModel(it) }
+        status = "Applied $t threads (reversible in Hardware → profile)."
+    }
+
+    fun toggleApi() {
+        if (apiRunning) {
+            server.stop(); apiRunning = false; status = "Local API stopped."
+            if (!engine.isLoaded) InferenceService.stop(appContext)
+        } else {
+            val msg = server.start(config.apiPort)
+            apiRunning = server.running; status = msg +
+                if (config.apiToken.isBlank()) " No bearer token set — localhost only, set one in Developer." else " Bearer token required."
+            if (apiRunning) InferenceService.start(appContext)
+        }
+    }
+}

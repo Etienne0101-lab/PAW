@@ -1,0 +1,36 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(paw_native CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Pinned llama.cpp. CPU-first: no Vulkan/OpenCL/Metal, GPU layers stay 0.
+# KleidiAI is opt-in (-DPAW_KLEIDIAI=ON) until validated on-device per-core;
+# ggml's runtime CPU-feature dispatch is the safe default on heterogeneous SoCs.
+option(PAW_KLEIDIAI "Enable ARM KleidiAI kernels in ggml" OFF)
+set(PAW_LLAMA_TAG "b5740" CACHE STRING "Pinned llama.cpp tag")
+
+include(FetchContent)
+set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
+set(GGML_OPENCL OFF CACHE BOOL "" FORCE)
+set(GGML_CUDA OFF CACHE BOOL "" FORCE)
+set(GGML_METAL OFF CACHE BOOL "" FORCE)
+if(PAW_KLEIDIAI)
+    set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE)
+endif()
+
+FetchContent_Declare(llama_cpp
+    URL https://github.com/ggml-org/llama.cpp/archive/refs/tags/${PAW_LLAMA_TAG}.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(llama_cpp)
+
+add_library(paw_native SHARED paw_jni.cpp)
+target_compile_options(paw_native PRIVATE -O3 -fvisibility=hidden -Wall -Wextra)
+target_link_libraries(paw_native PRIVATE llama android log)

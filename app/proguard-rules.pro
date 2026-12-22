@@ -1,0 +1,3 @@
+-keep class com.ecogreen.paw.core.NativeBridge { *; }
+-keep class com.ecogreen.paw.core.TokenSink { *; }
+-dontwarn org.jetbrains.**

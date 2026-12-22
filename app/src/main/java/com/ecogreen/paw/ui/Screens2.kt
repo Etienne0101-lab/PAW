@@ -1,0 +1,401 @@
+package com.ecogreen.paw.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ecogreen.paw.PawViewModel
+import com.ecogreen.paw.core.*
+
+@Composable
+private fun PawField(value: String, onChange: (String) -> Unit, label: String,
+                     modifier: Modifier = Modifier, singleLine: Boolean = false,
+                     password: Boolean = false) {
+    OutlinedTextField(value, onChange, modifier, label = { Text(label, color = Mist) },
+        singleLine = singleLine, maxLines = if (singleLine) 1 else 6,
+        visualTransformation = if (password) androidx.compose.ui.text.input.PasswordVisualTransformation()
+            else androidx.compose.ui.text.input.VisualTransformation.None,
+        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Snow, unfocusedTextColor = Snow,
+            focusedBorderColor = Teal, unfocusedBorderColor = Panel2,
+            focusedContainerColor = Panel, unfocusedContainerColor = Panel))
+}
+
+@Composable
+private fun ToggleRow(label: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, color = Snow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(detail, color = Mist, fontSize = 11.sp)
+        }
+        Switch(checked, onChange, colors = SwitchDefaults.colors(
+            checkedThumbColor = Ink, checkedTrackColor = Teal,
+            uncheckedThumbColor = Mist, uncheckedTrackColor = Panel2))
+    }
+}
+
+@Composable
+fun AgentsScreen(vm: PawViewModel) {
+    var objective by remember { mutableStateOf("") }
+    var leadId by remember { mutableStateOf("general") }
+    var editing by remember { mutableStateOf<Agent?>(null) }
+    val lead = vm.agents.firstOrNull { it.id == leadId } ?: vm.agents.first()
+
+    LazyColumn(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            SectionTitle("Agent Studio", "Sequential multi-agent orchestration — one resident model, explicit tool permissions.")
+            Spacer(Modifier.height(10.dp))
+            PawField(objective, { objective = it }, "Objective for the agent team", Modifier.fillMaxWidth())
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                vm.agents.forEach { a ->
+                    FilterChip(selected = leadId == a.id, onClick = { leadId = a.id },
+                        label = { Text("Lead: ${a.name}", fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Teal,
+                            selectedLabelColor = Ink, containerColor = Panel2, labelColor = Mist))
+                }
+            }
+            ToggleRow("Allow HTTP GET tool", "Agents may fetch public HTTPS pages when their tool list includes http_get. Off = blocked.",
+                vm.httpConfirmed) { vm.httpConfirmed = it }
+            PawButton(if (vm.agentRunning) "Running…" else "Run workflow",
+                enabled = !vm.agentRunning && objective.isNotBlank() && vm.modelLoaded,
+                modifier = Modifier.fillMaxWidth()) { vm.runAgentWorkflow(objective.trim(), lead) }
+            if (!vm.modelLoaded) Text("Load a model first — agents run on the resident local model.", color = Amber, fontSize = 12.sp)
+        }
+        items(vm.agentSteps) { step ->
+            GlassCard(Modifier.fillMaxWidth()) {
+                Row { Chip(step.agent, Lime); Spacer(Modifier.width(8.dp))
+                    Text(step.task, color = Snow, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                if (step.output.isNotBlank()) Text(step.output, color = Snow, fontSize = 13.sp, lineHeight = 19.sp)
+                else Text("Working…", color = Mist, fontSize = 12.sp)
+                if (step.stats.isNotBlank()) Text(step.stats, color = Mist, fontSize = 10.sp)
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Agents", color = Snow, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                GhostButton("New agent") {
+                    val a = Agent(newId(), "New Agent", "Custom role", "You are a helpful local assistant.")
+                    vm.agents += a; vm.persistAgents(); editing = a
+                }
+            }
+        }
+        items(vm.agents) { a ->
+            GlassCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(a.name, color = Snow, fontWeight = FontWeight.Bold)
+                        Text("${a.role} · ${a.runs} runs · tools: ${a.tools.joinToString().ifBlank { "none" }}",
+                            color = Mist, fontSize = 11.sp)
+                        Text(a.systemPrompt, color = Mist, fontSize = 12.sp, maxLines = 3)
+                    }
+                    IconButton(onClick = { editing = a }) { Icon(Icons.Default.Edit, "Edit", tint = Teal) }
+                    if (vm.agents.size > 1) IconButton(onClick = { vm.agents.remove(a); vm.persistAgents() }) {
+                        Icon(Icons.Default.DeleteOutline, "Delete", tint = Rose)
+                    }
+                }
+            }
+        }
+    }
+
+    editing?.let { a ->
+        var name by remember(a.id) { mutableStateOf(a.name) }
+        var role by remember(a.id) { mutableStateOf(a.role) }
+        var prompt by remember(a.id) { mutableStateOf(a.systemPrompt) }
+        var tools by remember(a.id) { mutableStateOf(a.tools.toSet()) }
+        var useRag by remember(a.id) { mutableStateOf(a.useRag) }
+        var useMemory by remember(a.id) { mutableStateOf(a.useMemory) }
+        AlertDialog(onDismissRequest = { editing = null }, containerColor = Panel,
+            title = { Text("Edit agent", color = Snow) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PawField(name, { name = it }, "Name", Modifier.fillMaxWidth(), singleLine = true)
+                    PawField(role, { role = it }, "Role", Modifier.fillMaxWidth(), singleLine = true)
+                    PawField(prompt, { prompt = it }, "System instructions", Modifier.fillMaxWidth())
+                    ToggleRow("Use knowledge (RAG)", "Inject retrieved local chunks with citations.", useRag) { useRag = it }
+                    ToggleRow("Use memories", "Inject user-approved long-term memories.", useMemory) { useMemory = it }
+                    Text("Tool permissions", color = Snow, fontWeight = FontWeight.Bold)
+                    Tools.catalog.forEach { (tool, desc) ->
+                        ToggleRow(tool, desc, tool in tools) { on ->
+                            tools = if (on) tools + tool else tools - tool
+                        }
+                    }
+                    Text("No shell tool exists. Destructive actions are not exposed to agents.",
+                        color = Amber, fontSize = 11.sp)
+                }
+            },
+            confirmButton = {
+                PawButton("Save") {
+                    a.name = name; a.role = role; a.systemPrompt = prompt
+                    a.tools = tools.toMutableSet(); a.useRag = useRag; a.useMemory = useMemory
+                    val idx = vm.agents.indexOf(a); if (idx >= 0) vm.agents[idx] = a
+                    vm.persistAgents(); editing = null
+                }
+            },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel", color = Mist) } })
+    }
+}
+
+@Composable
+fun HardwareScreen(vm: PawViewModel) {
+    val hw = vm.hardware
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        SectionTitle("Hardware Optimization", "Topology measured from sysfs — core tiers by max frequency, never assumed by index.")
+        if (hw == null) { Text("Probing…", color = Mist); return@Column }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("${hw.manufacturer} ${hw.model}", color = Snow, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text(hw.summary(), color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+            Spacer(Modifier.height(6.dp))
+            Text("Process PSS: ${hw.processPssKb / 1024} MB · uptime ${"%.1f".format(hw.uptimeH)} h", color = Mist, fontSize = 11.sp)
+        }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("CPU topology (measured)", color = Snow, fontWeight = FontWeight.Bold)
+            hw.cores.forEach { c ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Text("cpu${c.index}", color = Teal, fontSize = 12.sp, modifier = Modifier.width(56.dp))
+                    Text(c.tier, color = Snow, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Text(if (c.maxKhz > 0) "max ${"%.2f".format(c.maxKhz / 1e6)} GHz" else "freq n/a",
+                        color = Mist, fontSize = 12.sp)
+                }
+                if (c.maxKhz > 0) LinearProgressIndicator(
+                    { (c.curKhz.toFloat() / c.maxKhz).coerceIn(0f, 1f) },
+                    Modifier.fillMaxWidth(), color = Lime, trackColor = Panel2)
+            }
+            Text("Android does not grant unprivileged apps CPU affinity/frequency control; PAW adapts thread count instead and never touches Samsung thermal limits.",
+                color = Mist, fontSize = 11.sp)
+        }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("Performance profile", color = Snow, fontWeight = FontWeight.Bold)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Profile.entries.forEach { p ->
+                    FilterChip(selected = vm.config.profile == p, onClick = { vm.applyProfile(p) },
+                        label = { Text(p.label, fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Teal,
+                            selectedLabelColor = Ink, containerColor = Panel2, labelColor = Mist))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            SliderRow("Threads", vm.config.threads.toFloat(), 1f..10f) { v ->
+                vm.updateConfig { it.threads = v.toInt(); it.profile = Profile.CUSTOM } }
+            SliderRow("Context", vm.config.ctx.toFloat(), 512f..16384f, 15) { v ->
+                vm.updateConfig { it.ctx = (v.toInt() / 512) * 512; it.profile = Profile.CUSTOM } }
+            SliderRow("Batch", vm.config.batch.toFloat(), 64f..2048f, 30) { v ->
+                vm.updateConfig { it.batch = (v.toInt() / 64) * 64; it.profile = Profile.CUSTOM } }
+            SliderRow("Max tokens", vm.config.maxTokens.toFloat(), 64f..2048f, 30) { v ->
+                vm.updateConfig { it.maxTokens = v.toInt() } }
+            SliderRow("Temperature", vm.config.temperature, 0f..1.5f) { v ->
+                vm.updateConfig { it.temperature = v } }
+            SliderRow("Battery floor %", vm.config.batteryFloorPct.toFloat(), 5f..50f) { v ->
+                vm.updateConfig { it.batteryFloorPct = v.toInt() } }
+            Text("Changes apply on next model load. Thermal/battery guardrails may cap threads/context — the cap is shown, never silent.",
+                color = Mist, fontSize = 11.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PawButton("Reload model with settings", Modifier.weight(1f), enabled = vm.activeModel != null) {
+                    vm.activeModel?.let { vm.loadModel(it) } }
+                GhostButton("Benchmark", Modifier.weight(1f)) { vm.runBenchmarkUi() }
+            }
+        }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("Memory budget", color = Snow, fontWeight = FontWeight.Bold)
+            Text("Free ${fmtBytes(hw.availRam)} of ${fmtBytes(hw.totalRam)}. RAM Plus is swap, not RAM — PAW budgets against physical free memory only.",
+                color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+            vm.installed.forEach { m ->
+                Text("${m.name}: est. peak ${fmtBytes(Catalog.estimatePeakBytes(m.bytes, vm.config.ctx))} — " +
+                    Catalog.verdict(m.bytes, vm.config.ctx, hw.availRam), color = Teal, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SliderRow(label: String, value: Float, range: ClosedFloatingPointRange<Float>,
+                      steps: Int = 0, onChange: (Float) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Mist, fontSize = 12.sp, modifier = Modifier.width(110.dp))
+        Slider(value, onChange, Modifier.weight(1f), valueRange = range, steps = steps,
+            colors = SliderDefaults.colors(thumbColor = Teal, activeTrackColor = Teal, inactiveTrackColor = Panel2))
+        Text(if (value < 2f && label == "Temperature") "%.2f".format(value) else value.toInt().toString(),
+            color = Snow, fontSize = 12.sp, modifier = Modifier.width(48.dp))
+    }
+}
+
+@Composable
+fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<Knowledge.Hit>>(emptyList()) }
+    var newMemory by remember { mutableStateOf("") }
+    var memoryKind by remember { mutableStateOf("long-term") }
+
+    LazyColumn(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            SectionTitle("Knowledge Center",
+                "Local RAG: chunking + 384-dim hashing-vector retrieval. Lexical-semantic, fully offline — not a neural embedder, and labelled so.")
+            Spacer(Modifier.height(10.dp))
+            PawButton("Import document (.txt .md .docx .csv code)", Modifier.fillMaxWidth()) { onImport() }
+            Spacer(Modifier.height(8.dp))
+            Text("${Knowledge.documents.size} documents · ${Knowledge.chunkCount} chunks indexed",
+                color = Mist, fontSize = 12.sp)
+            Knowledge.documents.forEach { doc ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(doc, color = Snow, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = {
+                        Knowledge.remove(doc); Knowledge.persist(vm.store.docsDir)
+                        vm.statusHint("Removed $doc from the index.")
+                    }) { Icon(Icons.Default.DeleteOutline, "Remove", tint = Rose) }
+                }
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PawField(query, { query = it }, "Semantic search", Modifier.weight(1f), singleLine = true)
+                Spacer(Modifier.width(8.dp))
+                PawButton("Search") { results = Knowledge.search(query, 6) }
+            }
+        }
+        items(results) { hit ->
+            GlassCard(Modifier.fillMaxWidth()) {
+                Row { Chip(hit.chunk.doc, Teal); Spacer(Modifier.width(8.dp))
+                    Text("#${hit.chunk.index} · score ${"%.2f".format(hit.score)}", color = Mist, fontSize = 11.sp) }
+                Text(hit.chunk.text, color = Snow, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+        }
+        item {
+            SectionTitle("Memories", "Only what you approve here is injected into agents. Stored locally; delete anytime.")
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("long-term", "project", "preference").forEach { k ->
+                    FilterChip(selected = memoryKind == k, onClick = { memoryKind = k },
+                        label = { Text(k, fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Teal,
+                            selectedLabelColor = Ink, containerColor = Panel2, labelColor = Mist))
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PawField(newMemory, { newMemory = it }, "Remember this…", Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                PawButton("Save", enabled = newMemory.isNotBlank()) {
+                    vm.memories.add(0, MemoryNote(text = newMemory.trim(), kind = memoryKind))
+                    vm.persistMemories(); newMemory = ""
+                }
+            }
+        }
+        items(vm.memories) { m ->
+            GlassCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Chip(m.kind, Lime)
+                        Text(m.text, color = Snow, fontSize = 13.sp)
+                    }
+                    IconButton(onClick = { vm.memories.remove(m); vm.persistMemories() }) {
+                        Icon(Icons.Default.DeleteOutline, "Delete", tint = Rose)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DevScreen(vm: PawViewModel) {
+    val context = LocalContext.current
+    var cloudKey by remember { mutableStateOf(vm.store.cloudApiKey) }
+    var apiToken by remember { mutableStateOf(vm.config.apiToken) }
+    var logs by remember { mutableStateOf(PawLog.all()) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        SectionTitle("Developer Console", "Local API, optional cloud, Termux bridge, logs. Secrets live in Android Keystore.")
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("Backend", color = Snow, fontWeight = FontWeight.Bold)
+            Text(NativeBridge.initInfo(), color = Mist, fontSize = 12.sp)
+            Text("CPU features: ${NativeBridge.cpuFeatures()}", color = Mist, fontSize = 12.sp)
+            Text("GPU: disabled by design (CPU-first). KleidiAI: build-time opt-in, see docs.", color = Mist, fontSize = 12.sp)
+        }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("Local API (OpenAI-compatible)", color = Snow, fontWeight = FontWeight.Bold)
+            Text("Binds 127.0.0.1 only — never your LAN. POST /v1/chat/completions · GET /v1/models · GET /health · GET /v1/system/status",
+                color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PawField(vm.config.apiPort.toString(), { v ->
+                    v.toIntOrNull()?.let { port -> vm.updateConfig { it.apiPort = port.coerceIn(1024, 65535) } }
+                }, "Port", Modifier.width(120.dp), singleLine = true)
+                Spacer(Modifier.width(10.dp))
+                PawButton(if (vm.apiRunning) "Stop API" else "Start API") { vm.toggleApi() }
+                Spacer(Modifier.width(8.dp))
+                if (vm.apiRunning) Chip("127.0.0.1:${vm.config.apiPort}", Lime)
+            }
+            PawField(apiToken, { apiToken = it }, "Bearer token (optional, Keystore-encrypted)",
+                Modifier.fillMaxWidth(), singleLine = true, password = true)
+            GhostButton("Save token") {
+                vm.updateConfig { it.apiToken = apiToken }
+                vm.statusHint(if (apiToken.isBlank()) "API token cleared (localhost only)." else "API token saved to Keystore vault.")
+            }
+        }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("Optional cloud provider", color = Snow, fontWeight = FontWeight.Bold)
+            ToggleRow("Enable cloud routing", "When on (and a key+model are set), chat uses the cloud provider instead of the local model. Local remains the default.",
+                vm.config.cloudEnabled) { on -> vm.updateConfig { it.cloudEnabled = on } }
+            PawField(vm.config.cloudBaseUrl, { v -> vm.updateConfig { it.cloudBaseUrl = v } },
+                "Base URL (OpenAI-compatible)", Modifier.fillMaxWidth(), singleLine = true)
+            PawField(vm.config.cloudModel, { v -> vm.updateConfig { it.cloudModel = v } },
+                "Cloud model id", Modifier.fillMaxWidth(), singleLine = true)
+            PawField(cloudKey, { cloudKey = it }, "API key (Keystore-encrypted, never logged)",
+                Modifier.fillMaxWidth(), singleLine = true, password = true)
+            GhostButton("Save cloud key") {
+                vm.store.cloudApiKey = cloudKey
+                vm.statusHint(if (cloudKey.isBlank()) "Cloud key cleared." else "Cloud key saved to Keystore vault.")
+            }
+        }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("Privacy & offline", color = Snow, fontWeight = FontWeight.Bold)
+            ToggleRow("Offline mode", "Blocks downloads, Hugging Face search, cloud routing and the http_get tool. Local inference, RAG and localhost API keep working.",
+                vm.config.offlineMode) { on -> vm.updateConfig { it.offlineMode = on } }
+            Text("No root. No bootloader changes. No telemetry. Conversations, memories and documents never leave the device unless you enable cloud routing.",
+                color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("Termux (optional developer mode)", color = Snow, fontWeight = FontWeight.Bold)
+            val termuxInstalled = remember {
+                runCatching { context.packageManager.getPackageInfo("com.termux", 0); true }.getOrDefault(false)
+            }
+            Text(if (termuxInstalled) "Termux detected. PAW never requires it; use it to build extra engines or run experiments, then import GGUFs here."
+                 else "Termux not detected. PAW is fully self-contained without it.",
+                color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (termuxInstalled) GhostButton("Open Termux") {
+                    context.packageManager.getLaunchIntentForPackage("com.termux")?.let { context.startActivity(it) }
+                }
+                GhostButton("Get Termux (F-Droid)") {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://f-droid.org/packages/com.termux/")))
+                }
+            }
+        }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Runtime logs", color = Snow, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton(onClick = { logs = PawLog.all() }) { Text("Refresh", color = Teal) }
+                TextButton(onClick = { PawLog.clear(); logs = emptyList() }) { Text("Clear", color = Rose) }
+            }
+            Text(logs.takeLast(60).joinToString("\n").ifBlank { "(no logs yet)" },
+                color = Mist, fontSize = 10.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)
+        }
+    }
+}

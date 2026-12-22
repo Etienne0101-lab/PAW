@@ -1,0 +1,155 @@
+package com.ecogreen.paw.core
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.KeyStore
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+object PawLog {
+    private val lines = ArrayDeque<String>()
+    @Synchronized fun add(msg: String) {
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        lines.addLast("[$t] $msg"); while (lines.size > 400) lines.removeFirst()
+        android.util.Log.i("PAW", msg)
+    }
+    @Synchronized fun all(): List<String> = lines.toList()
+    @Synchronized fun clear() = lines.clear()
+}
+
+/** AES-256-GCM secrets in Android Keystore. API keys/tokens never touch disk in plaintext or logs. */
+object Vault {
+    private const val ALIAS = "paw_vault_key"
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build())
+        return gen.generateKey()
+    }
+    fun encrypt(plain: String): String {
+        if (plain.isEmpty()) return ""
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
+    }
+    fun decrypt(stored: String): String {
+        if (stored.isEmpty() || !stored.contains(":")) return ""
+        return runCatching {
+            val (ivB64, ctB64) = stored.split(":", limit = 2)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(),
+                GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP)))
+            String(cipher.doFinal(Base64.decode(ctB64, Base64.NO_WRAP)), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+}
+
+class Store(context: Context) {
+    val root: File = context.filesDir
+    val modelsDir = File(root, "models").apply { mkdirs() }
+    val docsDir = File(root, "knowledge").apply { mkdirs() }
+    private val prefs = context.getSharedPreferences("paw", Context.MODE_PRIVATE)
+
+    var config: GenConfig
+        get() = runCatching { GenConfig.fromJson(JSONObject(prefs.getString("config", "{}")!!)) }
+            .getOrDefault(GenConfig()).also {
+                it.apiToken = Vault.decrypt(prefs.getString("apiTokenEnc", "") ?: "")
+            }
+        set(v) {
+            prefs.edit().putString("config", v.toJson().toString())
+                .putString("apiTokenEnc", Vault.encrypt(v.apiToken)).apply()
+        }
+
+    var cloudApiKey: String
+        get() = Vault.decrypt(prefs.getString("cloudKeyEnc", "") ?: "")
+        set(v) { prefs.edit().putString("cloudKeyEnc", Vault.encrypt(v)).apply() }
+
+    var activeModelPath: String
+        get() = prefs.getString("activeModel", "") ?: ""
+        set(v) { prefs.edit().putString("activeModel", v).apply() }
+
+    private fun readList(name: String): JSONArray =
+        runCatching { JSONArray(File(root, name).readText()) }.getOrDefault(JSONArray())
+    private fun writeList(name: String, arr: JSONArray) {
+        val tmp = File(root, "$name.tmp"); tmp.writeText(arr.toString())
+        tmp.renameTo(File(root, name))
+    }
+
+    fun loadConversations(): MutableList<Conversation> {
+        val arr = readList("conversations.json"); val out = mutableListOf<Conversation>()
+        for (i in 0 until arr.length()) out += Conversation.fromJson(arr.getJSONObject(i))
+        return out.sortedByDescending { it.updated }.toMutableList()
+    }
+    fun saveConversations(list: List<Conversation>) =
+        writeList("conversations.json", JSONArray().apply { list.forEach { put(it.toJson()) } })
+
+    fun loadAgents(): MutableList<Agent> {
+        val arr = readList("agents.json")
+        if (arr.length() == 0) return Agent.presets().toMutableList()
+        val out = mutableListOf<Agent>()
+        for (i in 0 until arr.length()) out += Agent.fromJson(arr.getJSONObject(i))
+        return out
+    }
+    fun saveAgents(list: List<Agent>) =
+        writeList("agents.json", JSONArray().apply { list.forEach { put(it.toJson()) } })
+
+    fun loadMemories(): MutableList<MemoryNote> {
+        val arr = readList("memories.json"); val out = mutableListOf<MemoryNote>()
+        for (i in 0 until arr.length()) { val o = arr.getJSONObject(i)
+            out += MemoryNote(o.optString("id", newId()), o.optString("text"), o.optString("kind", "long-term"), o.optLong("ts")) }
+        return out
+    }
+    fun saveMemories(list: List<MemoryNote>) = writeList("memories.json", JSONArray().apply {
+        list.forEach { put(JSONObject().apply { put("id", it.id); put("text", it.text); put("kind", it.kind); put("ts", it.ts) }) }
+    })
+
+    fun loadBenchmarks(): MutableList<BenchResult> {
+        val arr = readList("benchmarks.json"); val out = mutableListOf<BenchResult>()
+        for (i in 0 until arr.length()) out += BenchResult.fromJson(arr.getJSONObject(i))
+        return out
+    }
+    fun saveBenchmarks(list: List<BenchResult>) =
+        writeList("benchmarks.json", JSONArray().apply { list.forEach { put(it.toJson()) } })
+
+    fun modelMeta(file: File): InstalledModel {
+        val o = runCatching { JSONObject(prefs.getString("meta:${file.name}", "{}")!!) }.getOrDefault(JSONObject())
+        return InstalledModel(file, o.optString("sha256"), o.optString("desc"), o.optString("arch"),
+            o.optLong("nParams"), o.optInt("nCtxTrain"))
+    }
+    fun saveModelMeta(m: InstalledModel) {
+        prefs.edit().putString("meta:${m.file.name}", JSONObject().apply {
+            put("sha256", m.sha256); put("desc", m.desc); put("arch", m.arch)
+            put("nParams", m.nParams); put("nCtxTrain", m.nCtxTrain)
+        }.toString()).apply()
+    }
+    fun installedModels(): List<InstalledModel> =
+        (modelsDir.listFiles { f -> f.name.endsWith(".gguf") } ?: emptyArray())
+            .sortedBy { it.name }.map { modelMeta(it) }
+
+    companion object {
+        fun sha256(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(1 shl 20)
+                while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+        fun isGguf(file: File): Boolean = runCatching {
+            file.inputStream().use { val b = ByteArray(4); it.read(b) == 4 && String(b) == "GGUF" }
+        }.getOrDefault(false)
+    }
+}
