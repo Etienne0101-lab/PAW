@@ -55,30 +55,30 @@ jobs:
           retention-days: 30
 
 
-    gemini-smoke:
-      runs-on: ubuntu-22.04
-      timeout-minutes: 5
-      steps:
-        - name: Gemini leg smoke test (PAW_AI)
-          env:
-            PAW_AI: ${{ secrets.PAW_AI }}
-          run: |
-            if [ -z "$PAW_AI" ]; then echo "PAW_AI secret not set; skipping."; exit 0; fi
-            BASE="https://generativelanguage.googleapis.com/v1beta/openai"
-            code=$(curl -s -o /tmp/models.json -w "%{http_code}" -H "Authorization: Bearer $PAW_AI" "$BASE/models")
-            echo "GET /models -> HTTP $code"
-            if [ "$code" = "429" ]; then echo "Gemini quota exhausted today; key itself reached the API."; exit 0; fi
-            if [ "$code" != "200" ]; then echo "Gemini key rejected or endpoint error."; exit 1; fi
-            grep -o '"id": *"[^"]*"' /tmp/models.json | head -20
-            if grep -q "gemini-3.5-flash-lite" /tmp/models.json; then
-              echo "Default model gemini-3.5-flash-lite is available."
-            else
-              echo "WARNING: gemini-3.5-flash-lite not in model list; update Providers.kt default."
-            fi
-            code=$(curl -s -o /tmp/chat.json -w "%{http_code}" -X POST "$BASE/chat/completions" \
-              -H "Authorization: Bearer $PAW_AI" -H "Content-Type: application/json" \
-              -d '{"model":"gemini-3.5-flash-lite","messages":[{"role":"user","content":"Reply with the single word: ok"}],"max_tokens":8}')
-            echo "POST /chat/completions -> HTTP $code"
-            if [ "$code" = "429" ]; then echo "Quota exhausted; leg verified as far as possible."; exit 0; fi
-            if [ "$code" != "200" ]; then echo "Gemini chat failed."; head -c 400 /tmp/chat.json; exit 1; fi
-            echo "Gemini leg live-verified with PAW_AI."
+  gemini-smoke:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Gemini leg smoke test (PAW_AI)
+        env:
+          PAW_AI: ${{ secrets.PAW_AI }}
+        run: |
+          if [ -z "$PAW_AI" ]; then echo "PAW_AI secret not set; skipping."; exit 0; fi
+          BASE="https://generativelanguage.googleapis.com/v1beta/openai"
+          code=$(curl -s -o /tmp/models.json -w "%{http_code}" -H "Authorization: Bearer $PAW_AI" "$BASE/models")
+          echo "GET /models -> HTTP $code"
+          if [ "$code" = "429" ]; then echo "Gemini quota exhausted today; key itself reached the API."; exit 0; fi
+          if [ "$code" != "200" ]; then echo "Gemini key rejected or endpoint error."; exit 1; fi
+          grep -o '"id": *"[^"]*"' /tmp/models.json | head -20
+          if grep -q "gemini-3.5-flash-lite" /tmp/models.json; then
+            echo "Default model gemini-3.5-flash-lite is available."
+          else
+            echo "WARNING: gemini-3.5-flash-lite not in model list; update Providers.kt default."
+          fi
+          code=$(curl -s -o /tmp/chat.json -w "%{http_code}" -X POST "$BASE/chat/completions" \
+            -H "Authorization: Bearer $PAW_AI" -H "Content-Type: application/json" \
+            -d '{"model":"gemini-3.5-flash-lite","messages":[{"role":"user","content":"Reply with the single word: ok"}],"max_tokens":8}')
+          echo "POST /chat/completions -> HTTP $code"
+          if [ "$code" = "429" ]; then echo "Quota exhausted; leg verified as far as possible."; exit 0; fi
+          if [ "$code" != "200" ]; then echo "Gemini chat failed."; head -c 400 /tmp/chat.json; exit 1; fi
+          echo "Gemini leg live-verified with PAW_AI."
