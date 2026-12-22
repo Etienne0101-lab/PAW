@@ -13,13 +13,13 @@ android {
         applicationId = "com.ecogreen.paw"
         minSdk = 26
         targetSdk = 35
-        versionCode = 101
-        versionName = "1.0.1"
+        versionCode = 102
+        versionName = "1.0.2"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++17", "-O3")
-                arguments += listOf("-DANDROID_STL=c++_shared", "-DPAW_LLAMA_TAG=b5740")
+                arguments += listOf("-DANDROID_STL=c++_shared", "-DPAW_LLAMA_TAG=b5740", "-DCMAKE_BUILD_TYPE=Release")
             }
         }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
