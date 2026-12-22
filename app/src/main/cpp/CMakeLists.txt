@@ -27,8 +27,7 @@ if(PAW_KLEIDIAI)
 endif()
 
 FetchContent_Declare(llama_cpp
-    URL https://github.com/ggml-org/llama.cpp/archive/refs/tags/${PAW_LLAMA_TAG}.tar.gz
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    URL "https://github.com/ggml-org/llama.cpp/archive/refs/tags/${PAW_LLAMA_TAG}.tar.gz")   
 FetchContent_MakeAvailable(llama_cpp)
 
 add_library(paw_native SHARED paw_jni.cpp)
