@@ -314,6 +314,52 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
 }
 
 @Composable
+private fun ProviderRow(vm: PawViewModel, preset: ProviderPreset) {
+    val context = LocalContext.current
+    var key by remember(preset.id) { mutableStateOf(vm.store.providerKey(preset.id)) }
+    var model by remember(preset.id) {
+        mutableStateOf(vm.config.providerModels[preset.id] ?: preset.defaultModel)
+    }
+    val used = vm.usageToday[preset.id] ?: 0
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(preset.name, color = Snow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(preset.allowance + if (used > 0) " · used today: $used" else "",
+                    color = Mist, fontSize = 11.sp, lineHeight = 15.sp)
+                Text(preset.note, color = Mist, fontSize = 11.sp, lineHeight = 15.sp)
+            }
+            Switch(preset.id in vm.config.providerEnabled,
+                { on -> vm.setProviderEnabled(preset.id, on) },
+                colors = SwitchDefaults.colors(checkedThumbColor = Ink, checkedTrackColor = Teal,
+                    uncheckedThumbColor = Mist, uncheckedTrackColor = Panel2))
+        }
+        if (preset.id == "companion")
+            PawField(vm.config.companionUrl, { v -> vm.updateConfig { it.companionUrl = v } },
+                "Companion URL (e.g. http://192.168.1.20:8080/v1)", Modifier.fillMaxWidth(), singleLine = true)
+        if (preset.id == "cloudflare")
+            PawField(vm.config.cloudflareAccountId, { v -> vm.updateConfig { it.cloudflareAccountId = v } },
+                "Cloudflare account ID", Modifier.fillMaxWidth(), singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PawField(model, { model = it }, "Model", Modifier.weight(1f), singleLine = true)
+            PawField(key, { key = it }, if (preset.keyOptional) "Key (optional)" else "API key",
+                Modifier.weight(1f), singleLine = true, password = true)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("Save", Modifier.weight(1f)) {
+                vm.setProviderModel(preset.id, model); vm.saveProviderKey(preset.id, key)
+            }
+            GhostButton("Test", Modifier.weight(1f)) { vm.testProvider(preset) }
+            if (preset.signupUrl.isNotBlank())
+                GhostButton("Get key", Modifier.weight(1f)) {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(preset.signupUrl)))
+                }
+        }
+    }
+}
+
+@Composable
 fun DevScreen(vm: PawViewModel) {
     val context = LocalContext.current
     var cloudKey by remember { mutableStateOf(vm.store.cloudApiKey) }
@@ -322,7 +368,7 @@ fun DevScreen(vm: PawViewModel) {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        SectionTitle("Developer Console", "Local API, optional cloud, Termux bridge, logs. Secrets live in Android Keystore.")
+        SectionTitle("Developer Console", "Sovereign Router, local API, Termux bridge, logs. Secrets live in Android Keystore.")
         GlassCard(Modifier.fillMaxWidth()) {
             Text("Backend", color = Snow, fontWeight = FontWeight.Bold)
             Text(NativeBridge.initInfo(), color = Mist, fontSize = 12.sp)
@@ -350,7 +396,28 @@ fun DevScreen(vm: PawViewModel) {
             }
         }
         GlassCard(Modifier.fillMaxWidth()) {
-            Text("Optional cloud provider", color = Snow, fontWeight = FontWeight.Bold)
+            Text("Sovereign Router — no OpenRouter required", color = Snow, fontWeight = FontWeight.Bold)
+            Text("Pools every free tier you hold a key for, in order, with 429 cooldowns, " +
+                "then falls back to the on-device model that can never rate-limit. " +
+                "Only legs you own (on-device, companion) are truly unlimited; hosted legs are quotas, pooled.",
+                color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("sovereign" to "Sovereign", "local" to "Local only", "single" to "Single").forEach { (mode, label) ->
+                    GhostButton(if (vm.config.routeMode == mode) "● $label" else label, Modifier.weight(1f)) {
+                        vm.updateConfig { it.routeMode = mode }
+                    }
+                }
+            }
+            ToggleRow("On-device fallback", "If every hosted leg fails or is spent, answer with the loaded local model instead of erroring.",
+                vm.config.localFallback) { on -> vm.updateConfig { it.localFallback = on } }
+            Text(Sovereign.headroomNote(vm.sovereignLegs(), vm.usageToday),
+                color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
+            if (vm.providerNote.isNotBlank())
+                Text(vm.providerNote, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
+            Providers.presets.forEach { preset -> ProviderRow(vm, preset) }
+        }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("Single provider (legacy)", color = Snow, fontWeight = FontWeight.Bold)
             ToggleRow("Enable cloud routing", "When on (and a key+model are set), chat uses the cloud provider instead of the local model. Local remains the default.",
                 vm.config.cloudEnabled) { on -> vm.updateConfig { it.cloudEnabled = on } }
             PawField(vm.config.cloudBaseUrl, { v -> vm.updateConfig { it.cloudBaseUrl = v } },

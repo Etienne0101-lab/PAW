@@ -55,10 +55,12 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     val remoteModels = mutableStateListOf<RemoteModel>()
     var quotaInfo by mutableStateOf<KeyQuota?>(null); private set
     var providerNote by mutableStateOf(""); private set
+    var usageToday by mutableStateOf<Map<String, Int>>(emptyMap()); private set
     private var genJob: Job? = null
 
     init {
         Knowledge.restore(store.docsDir)
+        usageToday = store.usageToday()
         PawLog.add("PAW started · ${NativeBridge.initInfo()}")
         refreshHardware()
         val saved = store.activeModelPath
@@ -72,12 +74,69 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     // PawRuntime
     override suspend fun generate(messages: List<ChatMessage>, cfg: GenConfig,
                                   onPiece: (String) -> Unit): Pair<String, GenStats> {
-        if (cfg.cloudEnabled && !cfg.offlineMode && store.cloudApiKey.isNotBlank() && cfg.cloudModel.isNotBlank()) {
+        if (!cfg.offlineMode && cfg.routeMode == "sovereign") {
+            val legs = Sovereign.legs(cfg, { store.providerKey(it) }, store.usageToday())
+            if (legs.isNotEmpty()) {
+                val r = withContext(Dispatchers.IO) {
+                    SovereignRouter.chat(legs, messages, cfg, remoteModels.toList(),
+                        { id -> store.recordUsage(id) }, onPiece)
+                }
+                usageToday = store.usageToday()
+                if (r.stats.ok && r.text.isNotBlank()) return r.text to r.stats
+                if (!cfg.localFallback) return r.text to r.stats
+                PawLog.add("Sovereign legs exhausted; falling back to on-device model.")
+            }
+        }
+        if (cfg.cloudEnabled && !cfg.offlineMode && cfg.routeMode == "single" &&
+            store.cloudApiKey.isNotBlank() && cfg.cloudModel.isNotBlank()) {
             return withContext(Dispatchers.IO) {
                 CloudClient.chat(cfg.cloudBaseUrl, store.cloudApiKey, cfg.cloudModel, messages, cfg, onPiece)
             }
         }
         return engine.generateBlocking(messages, cfg, onPiece)
+    }
+
+    fun sovereignLegs() = Sovereign.legs(config, { store.providerKey(it) }, usageToday)
+    fun saveProviderKey(id: String, key: String) {
+        store.setProviderKey(id, key)
+        providerNote = if (key.isBlank()) "Key cleared for $id."
+            else "Key saved to Keystore vault for $id. " +
+                Sovereign.headroomNote(sovereignLegs(), usageToday)
+    }
+    fun setProviderEnabled(id: String, on: Boolean) = updateConfig {
+        val set = it.providerEnabled.toMutableSet()
+        if (on) set.add(id) else set.remove(id)
+        it.providerEnabled = set
+    }
+    fun setProviderModel(id: String, model: String) = updateConfig {
+        val map = it.providerModels.toMutableMap(); map[id] = model; it.providerModels = map
+    }
+    fun testProvider(preset: ProviderPreset) {
+        if (config.offlineMode) { providerNote = "Offline mode blocks provider tests."; return }
+        val base = Providers.resolveBaseUrl(preset, config)
+        if (base.isBlank()) {
+            providerNote = "${preset.name}: set " + when (preset.id) {
+                "companion" -> "the companion URL first."
+                "cloudflare" -> "your Cloudflare account ID first."
+                "custom" -> "the custom base URL first."
+                else -> "a base URL first."
+            }
+            return
+        }
+        busy = true; providerNote = "Testing ${preset.name}…"
+        viewModelScope.launch {
+            val ids = withContext(Dispatchers.IO) {
+                Sovereign.fetchModelIds(base, store.providerKey(preset.id))
+            }
+            busy = false
+            val wanted = Providers.resolveModel(preset, config)
+            providerNote = when {
+                ids.isEmpty() -> "${preset.name}: no model list returned (key, URL, or provider /models unsupported). Chat may still work with model '$wanted'."
+                wanted in ids -> "${preset.name}: OK · ${ids.size} models · '$wanted' available."
+                else -> "${preset.name}: ${ids.size} models, but '$wanted' is not listed. First models: ${ids.take(6).joinToString(", ")}"
+            }
+            PawLog.add(providerNote)
+        }
     }
     override suspend fun runBenchmark(): BenchResult = benchmarkInternal()
 
@@ -276,10 +335,35 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 if (context.isNotBlank()) "\n\n$context" else "")) +
                 history.filter { it.role != "system" }
             var stats: GenStats? = null
-            val useCloud = config.cloudEnabled && !config.offlineMode &&
+            val legs = if (!config.offlineMode && config.routeMode == "sovereign") sovereignLegs() else emptyList()
+            val useSovereign = legs.isNotEmpty()
+            val useCloud = !useSovereign && config.cloudEnabled && !config.offlineMode &&
+                config.routeMode == "single" &&
                 store.cloudApiKey.isNotBlank() && config.cloudModel.isNotBlank()
             var cloudModelUsed = ""
-            if (useCloud) {
+            var routeLabel = "on-device"
+            if (useSovereign) {
+                val result = withContext(Dispatchers.IO) {
+                    SovereignRouter.chat(legs, messages, config, remoteModels.toList(),
+                        { id -> store.recordUsage(id) }) { piece ->
+                        assistant.content += piece; bump(conv)
+                    }
+                }
+                usageToday = store.usageToday()
+                if (assistant.content.isEmpty()) assistant.content = result.text
+                stats = result.stats
+                routeLabel = "sovereign · ${result.providerUsed}/${result.modelUsed}"
+                if ((!result.stats.ok || assistant.content.isBlank()) && config.localFallback && engine.isLoaded) {
+                    assistant.content = ""
+                    routeLabel = "on-device (sovereign fallback)"
+                    engine.generate(messages, config).collect { ev ->
+                        when (ev) {
+                            is GenEvent.Piece -> { assistant.content += ev.text; bump(conv) }
+                            is GenEvent.Done -> stats = ev.stats
+                        }
+                    }
+                }
+            } else if (useCloud) {
                 val result = withContext(Dispatchers.IO) {
                     ProviderRouter.chat(config.cloudBaseUrl, store.cloudApiKey, config.cloudModel,
                         messages, config, remoteModels.toList()) { piece ->
@@ -288,6 +372,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 }
                 if (assistant.content.isEmpty()) assistant.content = result.text
                 cloudModelUsed = result.modelUsed
+                routeLabel = "cloud · $cloudModelUsed"
                 stats = result.stats
             } else {
                 engine.generate(messages, config).collect { ev ->
@@ -302,7 +387,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 lastStats = s
                 val final = ChatMessage("assistant",
                     if (assistant.content.isBlank() && !s.ok) "⚠ ${s.error}" else assistant.content,
-                    stats = (if (useCloud) "cloud · $cloudModelUsed · " else "on-device · ") + s.line())
+                    stats = "$routeLabel · " + s.line())
                 conv.messages[conv.messages.lastIndex] = final
                 status = final.stats
             }

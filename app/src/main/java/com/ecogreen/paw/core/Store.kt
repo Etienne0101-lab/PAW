@@ -77,6 +77,34 @@ class Store(context: Context) {
         get() = Vault.decrypt(prefs.getString("cloudKeyEnc", "") ?: "")
         set(v) { prefs.edit().putString("cloudKeyEnc", Vault.encrypt(v)).apply() }
 
+    /** Per-provider keys, Keystore-encrypted. "custom" reuses the legacy cloud key slot. */
+    fun providerKey(id: String): String =
+        if (id == "custom") cloudApiKey
+        else Vault.decrypt(prefs.getString("provKey:$id", "") ?: "")
+    fun setProviderKey(id: String, v: String) {
+        if (id == "custom") cloudApiKey = v
+        else prefs.edit().putString("provKey:$id", Vault.encrypt(v)).apply()
+    }
+
+    /** Local daily usage ledger (attempts per provider). Resets at local midnight;
+     *  provider reset times differ, so this is a routing hint, not a quota oracle. */
+    fun usageToday(): Map<String, Int> {
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val o = runCatching { JSONObject(prefs.getString("usageLedger", "{}")!!) }.getOrDefault(JSONObject())
+        if (o.optString("date") != today) return emptyMap()
+        val counts = o.optJSONObject("counts") ?: return emptyMap()
+        val out = mutableMapOf<String, Int>()
+        counts.keys().forEach { k -> out[k] = counts.optInt(k) }
+        return out
+    }
+    @Synchronized fun recordUsage(id: String) {
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val counts = JSONObject(usageToday() as Map<*, *>)
+        counts.put(id, counts.optInt(id) + 1)
+        prefs.edit().putString("usageLedger",
+            JSONObject().put("date", today).put("counts", counts).toString()).apply()
+    }
+
     var activeModelPath: String
         get() = prefs.getString("activeModel", "") ?: ""
         set(v) { prefs.edit().putString("activeModel", v).apply() }

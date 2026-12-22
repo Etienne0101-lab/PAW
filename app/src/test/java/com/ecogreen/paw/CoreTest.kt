@@ -5,6 +5,8 @@ import com.ecogreen.paw.core.Catalog
 import com.ecogreen.paw.core.Knowledge
 import com.ecogreen.paw.core.OpenRouter
 import com.ecogreen.paw.core.RemoteModel
+import com.ecogreen.paw.core.GenConfig
+import com.ecogreen.paw.core.Sovereign
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -67,5 +69,28 @@ class CoreTest {
         assertEquals(listOf("z/paid"), OpenRouter.candidates("z/paid", catalog, autoFree = true))
         // :free with fallback off stays single
         assertEquals(listOf("x/one:free"), OpenRouter.candidates("x/one:free", catalog, autoFree = false))
+    }
+
+    @Test fun sovereignRouterExcludesOpenRouterByDefault() {
+        Sovereign.clearCooldowns()
+        val cfg = GenConfig()
+        assertTrue("openrouter" !in cfg.providerEnabled)
+        val keys = mapOf("nvidia" to "k1", "gemini" to "k2", "openrouter" to "k3", "groq" to "k4")
+        val legs = Sovereign.legs(cfg, { keys[it] ?: "" }, emptyMap())
+        assertEquals(listOf("nvidia", "gemini", "groq"), legs.map { it.preset.id })
+    }
+
+    @Test fun sovereignRouterSkipsSpentAndKeylessLegs() {
+        Sovereign.clearCooldowns()
+        val cfg = GenConfig()
+        val keys = mapOf("gemini" to "k2", "groq" to "k4")
+        // Groq allowance spent today; NVIDIA keyless -> only Gemini remains.
+        val legs = Sovereign.legs(cfg, { keys[it] ?: "" }, mapOf("groq" to 100))
+        assertEquals(listOf("gemini"), legs.map { it.preset.id })
+        // Companion is key-optional and first when URL is set.
+        cfg.companionUrl = "http://192.168.1.20:8080/v1"
+        val withCompanion = Sovereign.legs(cfg, { keys[it] ?: "" }, mapOf("groq" to 100))
+        assertEquals("companion", withCompanion.first().preset.id)
+        assertTrue(Sovereign.headroomNote(withCompanion, emptyMap()).contains("uncapped"))
     }
 }

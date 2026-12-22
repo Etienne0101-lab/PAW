@@ -31,6 +31,15 @@ data class GenConfig(
     var cloudBaseUrl: String = "https://api.openai.com/v1",
     var cloudModel: String = "",
     var cloudAutoFree: Boolean = true,  // OpenForge discipline: auto/:free may fall across free pool
+    // Sovereign Router (v1.2.0): pooled free tiers + on-device fallback.
+    // OpenRouter is opt-in only and excluded from the default enabled set.
+    var routeMode: String = "sovereign", // sovereign | local | single
+    var localFallback: Boolean = true,
+    var providerEnabled: MutableSet<String> = mutableSetOf(
+        "companion", "nvidia", "gemini", "cloudflare", "groq", "sambanova", "cerebras", "mistral", "custom"),
+    var providerModels: MutableMap<String, String> = mutableMapOf(),
+    var companionUrl: String = "",
+    var cloudflareAccountId: String = "",
     var apiPort: Int = 8080,
     var apiToken: String = "",
     var batteryFloorPct: Int = 15
@@ -40,7 +49,11 @@ data class GenConfig(
         put("maxTokens", maxTokens); put("temperature", temperature.toDouble()); put("topP", topP.toDouble())
         put("topK", topK); put("offlineMode", offlineMode); put("cloudEnabled", cloudEnabled)
         put("cloudBaseUrl", cloudBaseUrl); put("cloudModel", cloudModel); put("cloudAutoFree", cloudAutoFree); put("apiPort", apiPort)
-        put("batteryFloorPct", batteryFloorPct) // apiToken + cloud key live in Keystore vault, never here
+        put("batteryFloorPct", batteryFloorPct) // apiToken + provider keys live in Keystore vault, never here
+        put("routeMode", routeMode); put("localFallback", localFallback)
+        put("providerEnabled", JSONArray(providerEnabled.toList()))
+        put("providerModels", JSONObject(providerModels as Map<*, *>))
+        put("companionUrl", companionUrl); put("cloudflareAccountId", cloudflareAccountId)
     }
     companion object {
         fun fromJson(o: JSONObject) = GenConfig(
@@ -52,7 +65,24 @@ data class GenConfig(
             cloudBaseUrl = o.optString("cloudBaseUrl", "https://api.openai.com/v1"),
             cloudModel = o.optString("cloudModel", ""), cloudAutoFree = o.optBoolean("cloudAutoFree", true),
             apiPort = o.optInt("apiPort", 8080),
-            batteryFloorPct = o.optInt("batteryFloorPct", 15)
+            batteryFloorPct = o.optInt("batteryFloorPct", 15),
+            routeMode = o.optString("routeMode", "sovereign"),
+            localFallback = o.optBoolean("localFallback", true),
+            providerEnabled = run {
+                val arr = o.optJSONArray("providerEnabled")
+                if (arr == null) mutableSetOf("companion", "nvidia", "gemini", "cloudflare",
+                    "groq", "sambanova", "cerebras", "mistral", "custom")
+                else (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }.toMutableSet()
+            },
+            providerModels = run {
+                val m = mutableMapOf<String, String>()
+                o.optJSONObject("providerModels")?.let { pm ->
+                    pm.keys().forEach { k -> m[k] = pm.optString(k) }
+                }
+                m
+            },
+            companionUrl = o.optString("companionUrl", ""),
+            cloudflareAccountId = o.optString("cloudflareAccountId", "")
         )
     }
 }
