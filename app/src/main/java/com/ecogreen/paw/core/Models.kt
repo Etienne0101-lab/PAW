@@ -30,6 +30,7 @@ data class GenConfig(
     var cloudEnabled: Boolean = false,
     var cloudBaseUrl: String = "https://api.openai.com/v1",
     var cloudModel: String = "",
+    var cloudAutoFree: Boolean = true,
     var apiPort: Int = 8080,
     var apiToken: String = "",
     var batteryFloorPct: Int = 15
@@ -38,7 +39,7 @@ data class GenConfig(
         put("profile", profile.name); put("threads", threads); put("ctx", ctx); put("batch", batch)
         put("maxTokens", maxTokens); put("temperature", temperature.toDouble()); put("topP", topP.toDouble())
         put("topK", topK); put("offlineMode", offlineMode); put("cloudEnabled", cloudEnabled)
-        put("cloudBaseUrl", cloudBaseUrl); put("cloudModel", cloudModel); put("apiPort", apiPort)
+        put("cloudBaseUrl", cloudBaseUrl); put("cloudModel", cloudModel); put("cloudAutoFree", cloudAutoFree); put("apiPort", apiPort)
         put("batteryFloorPct", batteryFloorPct) // apiToken + cloud key live in Keystore vault, never here
     }
     companion object {
@@ -49,7 +50,8 @@ data class GenConfig(
             topP = o.optDouble("topP", 0.9).toFloat(), topK = o.optInt("topK", 40),
             offlineMode = o.optBoolean("offlineMode", false), cloudEnabled = o.optBoolean("cloudEnabled", false),
             cloudBaseUrl = o.optString("cloudBaseUrl", "https://api.openai.com/v1"),
-            cloudModel = o.optString("cloudModel", ""), apiPort = o.optInt("apiPort", 8080),
+            cloudModel = o.optString("cloudModel", ""), cloudAutoFree = o.optBoolean("cloudAutoFree", true),
+            apiPort = o.optInt("apiPort", 8080),
             batteryFloorPct = o.optInt("batteryFloorPct", 15)
         )
     }
