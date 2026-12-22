@@ -363,6 +363,27 @@ fun DevScreen(vm: PawViewModel) {
                 vm.store.cloudApiKey = cloudKey
                 vm.statusHint(if (cloudKey.isBlank()) "Cloud key cleared." else "Cloud key saved to Keystore vault.")
             }
+            Text("OpenForge provider layer", color = Snow, fontWeight = FontWeight.Bold)
+            Text("OpenRouter free tier is quota-thresholded (20/min; 50 free/day, 1,000/day after \$10+ credits). " +
+                "Model 'auto' routes across the health-ordered free pool with 429 cooldowns; a named paid model is never silently swapped.",
+                color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GhostButton("OpenRouter preset", Modifier.weight(1f)) { vm.useOpenRouterPreset() }
+                GhostButton("Fetch catalog", Modifier.weight(1f)) { vm.fetchRemoteCatalog() }
+                GhostButton("Check quota", Modifier.weight(1f)) { vm.checkQuota() }
+            }
+            ToggleRow("Free-pool fallback", "auto and :free models may fall across free models on 429/empty. Paid models never swap.",
+                vm.config.cloudAutoFree) { on -> vm.updateConfig { it.cloudAutoFree = on } }
+            if (vm.providerNote.isNotBlank())
+                Text(vm.providerNote, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
+            vm.remoteModels.filter { it.isFree }.take(12).forEach { m ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(m.id, color = Snow, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                    Text(m.meta(), color = Mist, fontSize = 11.sp)
+                    Spacer(Modifier.width(8.dp))
+                    GhostButton("Use") { vm.updateConfig { it.cloudModel = m.id; it.cloudBaseUrl = OpenRouter.BASE } }
+                }
+            }
         }
         GlassCard(Modifier.fillMaxWidth()) {
             Text("Privacy & offline", color = Snow, fontWeight = FontWeight.Bold)

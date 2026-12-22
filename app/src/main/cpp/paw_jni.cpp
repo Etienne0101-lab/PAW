@@ -285,6 +285,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeGenerate(
 
     int pos = n_prompt;
     int generated = 0;
+    std::string utf8_pending;  // incomplete UTF-8 tail held across tokens
     std::string piece_buf;
     bool cancelled = false;
     while (generated < maxTokens && pos < n_ctx) {
@@ -294,10 +295,27 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeGenerate(
         char piece[256];
         int plen = llama_token_to_piece(vocab, tok, piece, sizeof piece, 0, true);
         if (plen > 0 && on_token) {
-            jstring js = env->NewStringUTF(std::string(piece, plen).c_str());
-            env->CallVoidMethod(sink, on_token, js);
-            env->DeleteLocalRef(js);
-            if (env->ExceptionCheck()) { env->ExceptionClear(); cancelled = true; break; }
+            // NewStringUTF aborts on invalid UTF-8 (CheckJNI in debug builds);
+            // BPE pieces can split multi-byte chars, so emit only the
+            // complete-UTF-8 prefix and hold the tail for the next token.
+            utf8_pending.append(piece, plen);
+            size_t emit_len = utf8_pending.size();
+            for (size_t i = utf8_pending.size(); i-- > 0 && utf8_pending.size() - i <= 4;) {
+                unsigned char c = utf8_pending[i];
+                if ((c & 0xC0) != 0x80) {
+                    size_t need = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
+                    if (utf8_pending.size() - i < need) emit_len = i;
+                    break;
+                }
+            }
+            if (emit_len > 0) {
+                std::string out = utf8_pending.substr(0, emit_len);
+                utf8_pending.erase(0, emit_len);
+                jstring js = env->NewStringUTF(out.c_str());
+                env->CallVoidMethod(sink, on_token, js);
+                env->DeleteLocalRef(js);
+                if (env->ExceptionCheck()) { env->ExceptionClear(); cancelled = true; break; }
+            }
         }
         ++generated;
         std::vector<llama_token> one{tok};

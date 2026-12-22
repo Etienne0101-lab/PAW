@@ -30,7 +30,7 @@ data class GenConfig(
     var cloudEnabled: Boolean = false,
     var cloudBaseUrl: String = "https://api.openai.com/v1",
     var cloudModel: String = "",
-    var cloudAutoFree: Boolean = true,
+    var cloudAutoFree: Boolean = true,  // OpenForge discipline: auto/:free may fall across free pool
     var apiPort: Int = 8080,
     var apiToken: String = "",
     var batteryFloorPct: Int = 15

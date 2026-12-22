@@ -52,6 +52,9 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     val agentSteps = mutableStateListOf<AgentStep>()
     var agentRunning by mutableStateOf(false); private set
     var optimizerReport by mutableStateOf(""); private set
+    val remoteModels = mutableStateListOf<RemoteModel>()
+    var quotaInfo by mutableStateOf<KeyQuota?>(null); private set
+    var providerNote by mutableStateOf(""); private set
     private var genJob: Job? = null
 
     init {
@@ -200,7 +203,9 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     }
 
     fun deleteModel(m: InstalledModel) {
-        // nativeUnload blocks on the generation mutex; never call it on the UI thread.
+        // nativeUnload blocks on the generation mutex; never call it (or file
+        // deletion of a loaded model) on the UI thread. Cancel first so any
+        // in-flight generation releases the mutex at the next token.
         if (engine.loadedPath == m.file.absolutePath) engine.cancel()
         status = "Deleting ${m.name}…"
         viewModelScope.launch {
@@ -240,6 +245,9 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         }
     }
     fun unloadModel() {
+        // Same lock class as the v1.0.0 freeze: nativeUnload waits on the
+        // mutex generation holds for the whole reply. Cancel (lock-free) and
+        // unload on IO so the UI never blocks waiting for the next token.
         engine.cancel()
         status = "Unloading model…"
         viewModelScope.launch {
@@ -270,14 +278,17 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             var stats: GenStats? = null
             val useCloud = config.cloudEnabled && !config.offlineMode &&
                 store.cloudApiKey.isNotBlank() && config.cloudModel.isNotBlank()
+            var cloudModelUsed = ""
             if (useCloud) {
-                val (full, s) = withContext(Dispatchers.IO) {
-                    CloudClient.chat(config.cloudBaseUrl, store.cloudApiKey, config.cloudModel, messages, config) { piece ->
+                val result = withContext(Dispatchers.IO) {
+                    ProviderRouter.chat(config.cloudBaseUrl, store.cloudApiKey, config.cloudModel,
+                        messages, config, remoteModels.toList()) { piece ->
                         assistant.content += piece; bump(conv)
                     }
                 }
-                if (assistant.content.isEmpty()) assistant.content = full
-                stats = s
+                if (assistant.content.isEmpty()) assistant.content = result.text
+                cloudModelUsed = result.modelUsed
+                stats = result.stats
             } else {
                 engine.generate(messages, config).collect { ev ->
                     when (ev) {
@@ -291,7 +302,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 lastStats = s
                 val final = ChatMessage("assistant",
                     if (assistant.content.isBlank() && !s.ok) "⚠ ${s.error}" else assistant.content,
-                    stats = (if (useCloud) "cloud · " else "on-device · ") + s.line())
+                    stats = (if (useCloud) "cloud · $cloudModelUsed · " else "on-device · ") + s.line())
                 conv.messages[conv.messages.lastIndex] = final
                 status = final.stats
             }
@@ -348,6 +359,33 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         benchmarks.add(0, result); store.saveBenchmarks(benchmarks)
         PawLog.add("Benchmark: ${stats.line()} · thermal ${hw.thermal} · battery ${hw.batteryPct}%")
         return result
+    }
+    fun useOpenRouterPreset() {
+        updateConfig { it.cloudBaseUrl = OpenRouter.BASE; if (it.cloudModel.isBlank()) it.cloudModel = OpenRouter.AUTO }
+        providerNote = "OpenRouter preset set. Save your key, fetch the catalog, then enable cloud routing. Model 'auto' uses the health-ordered free pool."
+    }
+    fun fetchRemoteCatalog() {
+        if (config.offlineMode) { providerNote = "Offline mode blocks catalog fetch."; return }
+        busy = true; providerNote = "Fetching OpenRouter catalog…"
+        viewModelScope.launch {
+            val models = withContext(Dispatchers.IO) { OpenRouter.fetchCatalog(store.cloudApiKey) }
+            busy = false
+            if (models.isEmpty()) providerNote = "Catalog fetch failed (network or key). Check connection and retry."
+            else {
+                remoteModels.clear(); remoteModels.addAll(models)
+                val free = models.count { it.isFree }
+                providerNote = "Catalog: ${models.size} models · $free free. Tap a free model below to select it, or keep 'auto'."
+                PawLog.add("OpenRouter catalog: ${models.size} models, $free free")
+            }
+        }
+    }
+    fun checkQuota() {
+        if (config.offlineMode) { providerNote = "Offline mode blocks quota check."; return }
+        viewModelScope.launch {
+            val q = withContext(Dispatchers.IO) { OpenRouter.fetchQuota(store.cloudApiKey) }
+            quotaInfo = q
+            providerNote = q?.line() ?: "Quota check failed — save a valid OpenRouter key first."
+        }
     }
     fun runBenchmarkUi() {
         if (!engine.isLoaded) { status = "Load a model before benchmarking."; return }
