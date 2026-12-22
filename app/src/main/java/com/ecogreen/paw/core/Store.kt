@@ -19,7 +19,7 @@ object PawLog {
     @Synchronized fun add(msg: String) {
         val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
         lines.addLast("[$t] $msg"); while (lines.size > 400) lines.removeFirst()
-        android.util.Log.i("PAW", msg)
+        runCatching { android.util.Log.i("PAW", msg) } // no-op in JVM unit tests
     }
     @Synchronized fun all(): List<String> = lines.toList()
     @Synchronized fun clear() = lines.clear()
