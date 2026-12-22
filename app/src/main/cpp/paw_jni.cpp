@@ -3,6 +3,7 @@
 // scheduling beats co-resident models. All entry points are mutex-guarded.
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -143,6 +144,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeInspect(JNIEnv* env, jobject, jstr
 JNIEXPORT jstring JNICALL
 Java_com_ecogreen_paw_core_NativeBridge_nativeLoad(JNIEnv* env, jobject, jstring jpath,
                                                    jint nCtx, jint nThreads, jint nBatch) {
+    g_cancel.store(true);  // release any in-flight generation before locking
     std::lock_guard<std::mutex> lock(g_mu);
     if (!g_backend_ready) { llama_backend_init(); g_backend_ready = true; }
     free_all_locked();
@@ -156,7 +158,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeLoad(JNIEnv* env, jobject, jstring
     g_ctx_params = llama_context_default_params();
     g_ctx_params.n_ctx = static_cast<uint32_t>(nCtx);
     g_ctx_params.n_batch = static_cast<uint32_t>(nBatch);
-    g_ctx_params.n_ubatch = static_cast<uint32_t>(nBatch);
+    g_ctx_params.n_ubatch = static_cast<uint32_t>(std::min(nBatch, 128));  // smaller compute buffers, faster TTFT
     g_ctx_params.n_threads = nThreads;
     g_ctx_params.n_threads_batch = nThreads;
     if (!make_ctx_locked()) {
