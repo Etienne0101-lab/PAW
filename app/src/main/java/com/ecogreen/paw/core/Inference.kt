@@ -69,12 +69,14 @@ class InferenceEngine {
     @Volatile var loadedCtx: Int = 0; private set
     private val busy = AtomicBoolean(false)
     val isBusy get() = busy.get()
-    val isLoaded get() = NativeBridge.available && runCatching { NativeBridge.nativeIsLoaded() }.getOrDefault(false)
+    // Lock-free by design: UI polls this during streaming generation.
+    val isLoaded get() = NativeBridge.available && loadedPath.isNotEmpty()
 
     fun load(file: File, cfg: GenConfig, threads: Int, ctx: Int): String {
         if (!NativeBridge.available) return "Native library unavailable: ${NativeBridge.loadError}"
         if (!file.exists()) return "Model file missing: ${file.name}"
         if (!Store.isGguf(file)) return "Not a GGUF file (bad magic): ${file.name}"
+        loadedPath = ""  // nativeLoad frees any previous model first
         val err = runCatching { NativeBridge.nativeLoad(file.absolutePath, ctx, threads, cfg.batch) }
             .getOrElse { it.message ?: "native load failed" }
         if (err.isEmpty()) {
