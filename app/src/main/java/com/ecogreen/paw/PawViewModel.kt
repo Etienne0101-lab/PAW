@@ -75,6 +75,10 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     private var genJob: Job? = null
 
     // Declared before init: loadSkills/loadWorkspaces run in init (v1.8.3 crash fix)
+    data class Attachment(val name: String, val text: String, val isImage: Boolean)
+    val chatAttachments = mutableStateListOf<Attachment>()
+    var devTeamNote by mutableStateOf("")
+    var devTeamRunning by mutableStateOf(false)
     val skills = mutableStateListOf<SkillRecord>()
     var skillRunning by mutableStateOf(false); private set
     var skillNote by mutableStateOf(""); private set
@@ -372,6 +376,12 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
 
     fun sendChat(text: String, agent: Agent) {
         if (streaming) { status = "Generation already running — Stop it or wait for it to finish."; return }
+        val teachMatch = Regex("(?i)teach (?:the )?local model (?:how )?to (.+)")
+            .find(text) ?: Regex("(?i)train (?:the )?local model (?:on|to) (.+)").find(text)
+        if (teachMatch != null) {
+            teachLocalModel(teachMatch.groupValues[1].trim().trimEnd('.', '?'))
+            return
+        }
         val conv = activeConversation ?: run { newConversation(agent.id); activeConversation!! }
         if (conv.messages.isEmpty()) conv.title = text.take(48)
         conv.agentId = agent.id
@@ -382,7 +392,13 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         persistConversations()
         streaming = true
         genJob = viewModelScope.launch {
-            val context = buildContext(agent, text)
+            val attachCtx = if (chatAttachments.isEmpty()) "" else
+                "\n\n[Attached files]\n" + chatAttachments.joinToString("\n\n") { a ->
+                    if (a.isImage) "[Image attached: ${a.name} — no vision model loaded; " +
+                        "describe it or load a multimodal model to analyze pixels]"
+                    else "--- ${a.name} ---\n" + a.text.take(12000)
+                }
+            val context = buildContext(agent, text) + attachCtx
             val history = conv.messages.dropLast(1).takeLast(24)
             val messages = listOf(ChatMessage("system", agent.systemPrompt +
                 if (context.isNotBlank()) "\n\n$context" else "")) +
@@ -1239,6 +1255,129 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             status = trainLabNote
             installed.clear(); installed.addAll(
                 runCatching { store.installedModels() }.getOrDefault(emptyList()))
+        }
+    }
+
+    fun addChatAttachment(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val att = withContext(Dispatchers.IO) { readAttachment(uri) }
+            if (att != null) {
+                chatAttachments += att
+                status = "Attached ${att.name}" +
+                    if (att.isImage) " (image: no vision model yet)" else " (${att.text.length} chars)"
+            } else status = "Could not read that file."
+        }
+    }
+
+    private fun readAttachment(uri: android.net.Uri): Attachment? = runCatching {
+        val resolver = appContext.contentResolver
+        val name = resolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
+        } ?: uri.lastPathSegment ?: "file"
+        val type = resolver.getType(uri) ?: ""
+        if (type.startsWith("image/")) return Attachment(name, "", true)
+        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        val text = if (name.endsWith(".docx", true)) Knowledge.extractDocx(bytes)
+            else String(bytes.take(512_000).toByteArray(), Charsets.UTF_8)
+        Attachment(name, text, false)
+    }.getOrNull()
+
+    fun importForgeFile(uri: android.net.Uri) {
+        val project = forgeProject ?: run { status = "Open a Forge project first."; return }
+        viewModelScope.launch {
+            val att = withContext(Dispatchers.IO) { readAttachment(uri) }
+            if (att != null && !att.isImage) {
+                Forge.writeText(project, att.name, att.text)
+                forgeFiles.clear()
+                forgeFiles.addAll(Forge.listFiles(project).map { it.relativeTo(project).path })
+                status = "Imported ${att.name} into ${project.name}."
+            } else status = "Only text/code files import into Forge projects."
+        }
+    }
+
+    fun writeExport(uri: android.net.Uri, bytes: ByteArray, label: String) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                }.isSuccess
+            }
+            status = if (ok) "Exported $label (${bytes.size / 1024} KB)." else "Export failed."
+        }
+    }
+
+    fun forgeZipBytes(): ByteArray? = forgeProject?.let { DevTeam.zipProject(it) }
+
+    /** Full-stack dev team: 6 sequential roles into a new Forge project. */
+    fun runDevTeam(spec: String) {
+        if (devTeamRunning || streaming) { status = "Team already running."; return }
+        if (spec.isBlank()) { devTeamNote = "Describe the application to build."; return }
+        devTeamRunning = true
+        val slug = spec.lowercase().replace(Regex("[^a-z0-9]+"), "-").take(32).trim('-')
+        val project = java.io.File(Forge.projectsDir(store.root), "devteam-$slug")
+            .apply { mkdirs() }
+        devTeamNote = "Dev team started: ${DevTeam.roles.joinToString(" → ") { it.name }}"
+        viewModelScope.launch {
+            var filesWritten = 0
+            for (role in DevTeam.roles) {
+                devTeamNote = "${role.name} working… ($filesWritten files so far)"
+                val existing = Forge.listFiles(project).map { it.relativeTo(project).path }
+                val (reply, _) = generate(listOf(
+                    ChatMessage("system", "You are a senior ${role.name}. " +
+                        "Output only <<<FILE>>> blocks."),
+                    ChatMessage("user", DevTeam.rolePrompt(role, spec, existing))),
+                    config) { }
+                if (reply.isBlank()) {
+                    devTeamNote = "${role.name} produced nothing (no model/route?). " +
+                        "Check Sovereign keys or load a local model, then re-run."
+                    break
+                }
+                val changes = ChangeSets.parse(reply)
+                changes.forEach { ch ->
+                    if (ChangeSets.apply(project, ch).isSuccess) filesWritten++
+                }
+                if (changes.isEmpty()) saveToKb("devteam/${role.name}-notes",
+                    reply, "dev-team ${role.name} output (unparsed)")
+            }
+            devTeamRunning = false
+            refreshForgeProjects()
+            openForgeProject(project)
+            devTeamNote = "Dev team done: $filesWritten files in ${project.name}. " +
+                "Review in Forge, then Export ZIP for a deployment-ready package."
+            status = devTeamNote
+        }
+    }
+
+    /** Chat-driven teaching: teacher generates synthetic SFT data on a topic,
+     *  then the local model fine-tunes on it. "Teach the local model to X". */
+    fun teachLocalModel(topic: String) {
+        if (training || streaming) { status = "Busy — wait for current work."; return }
+        val base = installed.firstOrNull { it.file.name.contains("F32", true) }
+            ?: installed.firstOrNull()
+        if (base == null) {
+            status = "No local model installed. Download one from Models first " +
+                "(SmolLM2-360M F32 recommended for training)."
+            return
+        }
+        status = "Teaching local model: $topic — generating teacher dataset first…"
+        viewModelScope.launch {
+            generateSyntheticDataset(topic)
+            // wait for dataset generation to finish
+            var waited = 0
+            while (syntheticDataset.isBlank() && waited < 120) {
+                kotlinx.coroutines.delay(2000); waited++
+            }
+            if (syntheticDataset.length < 2000) {
+                status = "Teacher dataset too small to train (${syntheticDataset.length} chars). " +
+                    "Check Sovereign/Gemini route and try again."
+                return@launch
+            }
+            val scope = if (base.file.name.contains("F32", true)) 2 else 0
+            status = "Dataset ready (${syntheticDataset.length} chars). Fine-tuning " +
+                "${base.name} (scope=$scope) on '$topic'…"
+            runFineTune(base, "synthetic", "", scope, 2,
+                if (scope == 0) 1e-3f else 5e-5f, 256)
         }
     }
 

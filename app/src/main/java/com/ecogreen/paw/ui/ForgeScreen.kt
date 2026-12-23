@@ -29,6 +29,16 @@ fun ForgeScreen(vm: PawViewModel) {
     val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { vm.importForgeZip(it) }
     }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { vm.importForgeFile(it) }
+    }
+    val exportPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val bytes = vm.forgeZipBytes()
+        if (uri != null && bytes != null)
+            vm.writeExport(uri, bytes, (vm.forgeProject?.name ?: "project") + ".zip")
+    }
+    var teamSpec by remember { mutableStateOf("") }
 
     LazyColumn(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -39,6 +49,10 @@ fun ForgeScreen(vm: PawViewModel) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Projects", color = Snow, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     GhostButton("Import ZIP") { zipPicker.launch(arrayOf("application/zip", "*/*")) }
+                    GhostButton("Import file") { filePicker.launch(arrayOf("*/*")) }
+                    GhostButton("Export ZIP") {
+                        exportPicker.launch((vm.forgeProject?.name ?: "paw-project") + ".zip")
+                    }
                 }
                 if (vm.forgeProjects.isEmpty())
                     Text("No projects yet. Export any repo as ZIP (GitHub: Code → Download ZIP) and import it. " +
@@ -52,6 +66,28 @@ fun ForgeScreen(vm: PawViewModel) {
                         }
                     }
                 }
+            }
+        }
+        item {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("Full-stack dev team", color = Snow, fontWeight = FontWeight.Bold)
+                Text("Architect → Backend → Frontend → Database → DevOps → QA build a " +
+                    "complete application into a new project. Export ZIP = deployment-ready package.",
+                    color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+                OutlinedTextField(teamSpec, { teamSpec = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("Describe the app: e.g. hempcrete curing tracker " +
+                        "with REST API, web UI, Postgres, Docker deploy", color = Mist) },
+                    maxLines = 4,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Teal, unfocusedBorderColor = Panel2,
+                        focusedContainerColor = Panel, unfocusedContainerColor = Panel,
+                        focusedTextColor = Snow, unfocusedTextColor = Snow))
+                PawButton(if (vm.devTeamRunning) "Team working…" else "Build with dev team",
+                    Modifier.fillMaxWidth(), enabled = !vm.devTeamRunning) {
+                    vm.runDevTeam(teamSpec)
+                }
+                if (vm.devTeamNote.isNotBlank())
+                    Text(vm.devTeamNote, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
             }
         }
         if (vm.forgeProject != null) {

@@ -1,6 +1,8 @@
 package com.ecogreen.paw.ui
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -182,6 +184,16 @@ fun ChatScreen(vm: PawViewModel, voiceText: String?, clearVoice: () -> Unit,
             }
         }
 
+        if (vm.chatAttachments.isNotEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                vm.chatAttachments.forEach { a ->
+                    Box(Modifier.clickable { vm.chatAttachments.remove(a) }) {
+                        Chip((if (a.isImage) "🖼 " else "📄 ") + a.name + " ✕")
+                    }
+                }
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 10.dp)) {
             OutlinedTextField(input, { input = it }, Modifier.weight(1f),
                 placeholder = { Text("Ask ${agent.name}…", color = Mist) },
@@ -190,6 +202,13 @@ fun ChatScreen(vm: PawViewModel, voiceText: String?, clearVoice: () -> Unit,
                     focusedBorderColor = Teal, unfocusedBorderColor = Panel2,
                     focusedContainerColor = Panel, unfocusedContainerColor = Panel,
                     focusedTextColor = Snow, unfocusedTextColor = Snow))
+            val attachPicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()) { uri ->
+                uri?.let { vm.addChatAttachment(it) }
+            }
+            IconButton(onClick = { attachPicker.launch(arrayOf("*/*")) }) {
+                Icon(Icons.Default.AttachFile, "Attach file or image", tint = Teal)
+            }
             IconButton(onClick = onVoice) { Icon(Icons.Default.Mic, "Voice", tint = Teal) }
             if (vm.streaming) {
                 FilledIconButton(onClick = { vm.stopGeneration() },
