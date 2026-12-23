@@ -765,6 +765,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     fun trainCorpus(source: String, pasted: String): String = when (source) {
         "kb" -> Knowledge.allText()
         "skill" -> skills.firstOrNull()?.let { Knowledge.textForDocs(it.docs) } ?: ""
+        "synthetic" -> syntheticDataset
         "chats" -> conversations.joinToString("\n\n") { c ->
             c.messages.joinToString("\n") { m -> "${m.role}: ${m.content}" }
         }.take(400_000)
@@ -1147,6 +1148,39 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 "(on-device: ${activeModel?.name ?: "local model"})"
             status = uiNote
         }
+    }
+
+    // LLM Training Lab (v1.9.0)
+    var syntheticDataset by mutableStateOf(""); private set
+    var trainLabNote by mutableStateOf(""); private set
+    fun generateSyntheticDataset(topic: String) {
+        if (topic.isBlank() || distillRunning) return
+        distillRunning = true; trainLabNote = "Generating synthetic SFT data for: $topic…"
+        viewModelScope.launch {
+            val all = mutableListOf<Pair<String, String>>()
+            repeat(3) {
+                val (text, stats) = generate(TrainLab.syntheticPrompt(topic), config) {}
+                if (stats.ok) all += TrainLab.parseQa(text)
+            }
+            distillRunning = false
+            if (all.isEmpty()) {
+                trainLabNote = "No parseable Q/A pairs returned. Try again or check route/model."
+                return@launch
+            }
+            val formatted = TrainLab.sftFormat(all)
+            val (prepared, ds) = TrainLab.prepare(formatted)
+            syntheticDataset = prepared
+            trainLabNote = "Synthetic dataset ready: ${all.size} Q/A pairs · " +
+                "~${ds.estTokens} tokens · ${ds.duplicatesRemoved} duplicates removed. " +
+                "Train with corpus 'Synthetic SFT' + SFT recipe."
+            status = trainLabNote
+        }
+    }
+    fun datasetStatsFor(source: String, pasted: String): String {
+        val corpus = trainCorpus(source, pasted)
+        val (_, ds) = TrainLab.prepare(corpus)
+        return "${ds.chars} chars · ~${ds.estTokens} tokens · ${ds.uniqueLines} unique lines · " +
+            "${ds.duplicatesRemoved} duplicates"
     }
 
     fun cancelFineTune() {

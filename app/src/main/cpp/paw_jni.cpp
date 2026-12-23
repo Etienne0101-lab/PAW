@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -471,14 +472,25 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
     }
 
     TrainFilter filter{scope, llama_model_n_layer(model), 0, 0};
-    ggml_opt_optimizer_params opt_pars = ggml_opt_get_default_optimizer_params(nullptr);
-    opt_pars.adamw.alpha = lr;
+    // Cosine LR decay with warmup epoch, via optimizer-params callback
+    // (Adam state persists across epochs; only alpha changes).
+    struct LrSchedule { float lr0; int total_epochs; int epoch; };
+    LrSchedule sched{lr, epochs, 0};
+    auto get_pars = [](void* ud) {
+        auto* sc = (LrSchedule*)ud;
+        ggml_opt_optimizer_params pars = ggml_opt_get_default_optimizer_params(nullptr);
+        const double t = sc->total_epochs > 1
+            ? (double)sc->epoch / (sc->total_epochs - 1) : 0.0;
+        const double cosine = 0.5 * (1.0 + cos(3.141592653589793 * t));
+        pars.adamw.alpha = (float)(sc->lr0 * (0.1 + 0.9 * cosine));
+        return pars;
+    };
     llama_opt_params lopt{};
     lopt.n_ctx_train = (uint32_t)nCtx;
     lopt.param_filter = train_param_filter;
     lopt.param_filter_ud = &filter;
-    lopt.get_opt_pars = ggml_opt_get_constant_optimizer_params;
-    lopt.get_opt_pars_ud = &opt_pars;
+    lopt.get_opt_pars = get_pars;
+    lopt.get_opt_pars_ud = &sched;
     llama_opt_init(ctx, model, lopt);
     if (filter.tensors == 0) {
         ggml_opt_dataset_free(dataset); llama_free(ctx); llama_model_free(model);
@@ -492,6 +504,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
     int epochs_done = 0;
     for (int epoch = 0; epoch < epochs; ++epoch) {
         if (g_train_cancel.load()) break;
+        sched.epoch = epoch;
         llama_opt_epoch(ctx, dataset, res_train, res_eval, idata_split,
                         train_progress, nullptr);
         double loss = 0, acc = 0;
@@ -501,8 +514,13 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
         ggml_opt_result_loss(res_eval, &vloss, nullptr);
         char buf[256];
         snprintf(buf, sizeof buf,
-                 "%s{\"epoch\":%d,\"loss\":%.4f,\"acc\":%.4f,\"valLoss\":%.4f}",
-                 epoch ? "," : "", epoch + 1, loss, acc, vloss);
+                 "%s{\"epoch\":%d,\"loss\":%.4f,\"acc\":%.4f,\"valLoss\":%.4f,\"ppl\":%.2f}",
+                 epoch ? "," : "", epoch + 1, loss, acc, vloss, exp(vloss));
+        // Checkpoint each epoch: resume/inspect intermediate weights.
+        {
+            std::string ckpt = out_path + ".ckpt" + std::to_string(epoch + 1) + ".gguf";
+            llama_model_save_to_file(model, ckpt.c_str());
+        }
         epoch_json += buf;
         ggml_opt_result_reset(res_train);
         ggml_opt_result_reset(res_eval);

@@ -344,7 +344,16 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
             var epochs by remember { mutableStateOf(2f) }
             var pasted by remember { mutableStateOf("") }
             GlassCard(Modifier.fillMaxWidth()) {
-                Text("On-device fine-tuning", color = Snow, fontWeight = FontWeight.Bold)
+                Text("LLM Training Lab — on-device fine-tuning", color = Snow, fontWeight = FontWeight.Bold)
+                var synthTopic by remember { mutableStateOf("") }
+                PawField(synthTopic, { synthTopic = it },
+                    "Synthetic SFT topic (teacher generates Q/A training data)",
+                    Modifier.fillMaxWidth(), singleLine = true)
+                GhostButton("Generate synthetic dataset", Modifier.fillMaxWidth()) {
+                    vm.generateSyntheticDataset(synthTopic)
+                }
+                if (vm.trainLabNote.isNotBlank())
+                    Text(vm.trainLabNote, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
                 Text("Real gradient training (llama.cpp training API, AdamW, cross-entropy) on this phone. " +
                     "Only F32 tensors train: Norms-only works on any model; last-layers/full need the " +
                     "SmolLM2-360M F32 base from Models. Output is a new GGUF in Models — compare it " +
@@ -366,7 +375,7 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
                     }
                     Text("Corpus", color = Snow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("kb" to "Knowledge base", "skill" to "Latest skill", "chats" to "Chat history", "paste" to "Paste text")
+                        listOf("kb" to "Knowledge base", "skill" to "Latest skill", "synthetic" to "Synthetic SFT", "chats" to "Chat history", "paste" to "Paste text")
                             .forEach { (id, label) ->
                                 FilterChip(selected = source == id, onClick = { source = id },
                                     label = { Text(label, fontSize = 11.sp) },

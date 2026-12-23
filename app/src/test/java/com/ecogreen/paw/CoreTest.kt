@@ -18,6 +18,7 @@ import com.ecogreen.paw.core.Workspace
 import com.ecogreen.paw.core.Grammar
 import com.ecogreen.paw.core.Mesh
 import com.ecogreen.paw.core.SelfConsistency
+import com.ecogreen.paw.core.TrainLab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -240,5 +241,15 @@ class CoreTest {
         // Untampered bundle imports cleanly (canonical hash verifies)
         val stats = Mesh.importBundle(bundle, mutableListOf(), mutableListOf())
         assertTrue(stats.workspacesAdded == 1)
+    }
+
+    @Test fun trainLabDatasetAndQa() {
+        val (text, ds) = TrainLab.prepare(
+            "hemp hurd is building grade\nhemp hurd is building grade\nlime binder cures slowly")
+        assertTrue(ds.duplicatesRemoved == 1)
+        assertTrue(text.contains("lime binder"))
+        val pairs = TrainLab.parseQa("Q: What is hurd?\nA: The woody core of hemp stalk, used in hempcrete.")
+        assertTrue(pairs.size == 1)
+        assertTrue(TrainLab.sftFormat(pairs).contains("<|im_start|>assistant"))
     }
 }
