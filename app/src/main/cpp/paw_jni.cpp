@@ -408,7 +408,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrainProgress(JNIEnv* env, jobject
 JNIEXPORT jstring JNICALL
 Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
         JNIEnv* env, jobject, jstring jmodel, jstring jtext, jstring jout,
-        jint nCtx, jint epochs, jfloat lr, jint scope, jint nThreads) {
+        jint nCtx, jint epochs, jfloat lr, jint scope, jint nThreads, jint maskMode) {
     std::lock_guard<std::mutex> lock(g_mu);
     auto fail = [&](const std::string& e) {
         return to_jstr(env, "{\"ok\":false,\"error\":\"" + json_escape(e) + "\"}");
@@ -462,13 +462,64 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
         llama_free(ctx); llama_model_free(model);
         return fail("Not enough datapoints; add text or reduce ctx.");
     }
+    // Gradient-density gating (v1.10 experiment): score each datapoint's
+    // mean CE under the base model, keep the learnable band [p20, p90] —
+    // drop already-known (low loss) and noise/irreducible (high loss).
+    std::vector<int64_t> keep;
+    double gate_mean_loss = 0;
+    if (maskMode == 1 && ndata >= 10) {
+        std::vector<double> losses(ndata, 0);
+        const int n_vocab = llama_vocab_n_tokens(vocab);
+        for (int64_t i = 0; i < ndata; ++i) {
+            if (g_train_cancel.load()) break;
+            llama_context* sctx = llama_init_from_model(model, cp);
+            if (!sctx) break;
+            llama_batch b = llama_batch_init((int)ne, 0, 1);
+            for (int64_t j = 0; j < ne; ++j) {
+                b.token[j] = tokens[i * stride + j];
+                b.pos[j] = (int32_t)j;
+                b.n_seq_id[j] = 1; b.seq_id[j][0] = 0; b.logits[j] = 1;
+            }
+            b.n_tokens = (int32_t)ne;
+            double sum = 0; int cnt = 0;
+            if (llama_decode(sctx, b) == 0) {
+                for (int64_t j = 0; j < ne; ++j) {
+                    const float* logits = llama_get_logits_ith(sctx, (int32_t)j);
+                    if (!logits) continue;
+                    const llama_token label = tokens[i * stride + j + 1];
+                    float mx = logits[0];
+                    for (int v = 1; v < n_vocab; ++v) mx = std::max(mx, logits[v]);
+                    double denom = 0;
+                    for (int v = 0; v < n_vocab; ++v) denom += exp((double)logits[v] - mx);
+                    sum += (mx + log(denom)) - logits[label];
+                    cnt++;
+                }
+            }
+            losses[i] = cnt ? sum / cnt : 0;
+            llama_batch_free(b);
+            llama_free(sctx);
+        }
+        std::vector<double> sorted = losses;
+        std::sort(sorted.begin(), sorted.end());
+        const double lo = sorted[(size_t)(ndata * 0.20)];
+        const double hi = sorted[(size_t)std::min<int64_t>(ndata - 1, (int64_t)(ndata * 0.90))];
+        for (int64_t i = 0; i < ndata; ++i) {
+            gate_mean_loss += losses[i];
+            if (losses[i] >= lo && losses[i] <= hi) keep.push_back(i);
+        }
+        gate_mean_loss /= (double)ndata;
+        LOGI("gradient-density gate: kept %zu/%lld datapoints, mean loss %.3f band [%.3f, %.3f]",
+             keep.size(), (long long)ndata, gate_mean_loss, lo, hi);
+    }
+    const int64_t nkeep = keep.empty() ? ndata : (int64_t)keep.size();
     ggml_opt_dataset_t dataset = ggml_opt_dataset_init(
-        GGML_TYPE_I32, GGML_TYPE_I32, ne, ne, ndata, 1);
+        GGML_TYPE_I32, GGML_TYPE_I32, ne, ne, nkeep, 1);
     llama_token* data = (llama_token*)ggml_opt_dataset_data(dataset)->data;
     llama_token* labels = (llama_token*)ggml_opt_dataset_labels(dataset)->data;
-    for (int64_t i = 0; i < ndata; ++i) {
-        memcpy(data + i * ne, tokens.data() + i * stride, ne * sizeof(llama_token));
-        memcpy(labels + i * ne, tokens.data() + i * stride + 1, ne * sizeof(llama_token));
+    for (int64_t k = 0; k < nkeep; ++k) {
+        const int64_t i = keep.empty() ? k : keep[k];
+        memcpy(data + k * ne, tokens.data() + i * stride, ne * sizeof(llama_token));
+        memcpy(labels + k * ne, tokens.data() + i * stride + 1, ne * sizeof(llama_token));
     }
 
     TrainFilter filter{scope, llama_model_n_layer(model), 0, 0};
@@ -497,7 +548,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
         return fail("No trainable F32 tensors in scope. Wider scopes need an F32 base model.");
     }
 
-    const int64_t idata_split = std::max<int64_t>(1, (int64_t)(ndata * 0.95));
+    const int64_t idata_split = std::max<int64_t>(1, (int64_t)(nkeep * 0.95));
     ggml_opt_result_t res_train = ggml_opt_result_init();
     ggml_opt_result_t res_eval = ggml_opt_result_init();
     std::string epoch_json;
@@ -545,10 +596,11 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
     snprintf(buf, sizeof buf,
              "{\"ok\":%s,\"saved\":%s,\"cancelled\":%s,\"tokens\":%d,\"datapoints\":%lld,"
              "\"trainableTensors\":%d,\"trainableParams\":%lld,\"epochsDone\":%d,"
+             "\"keptDatapoints\":%lld,\"gateMeanLoss\":%.4f,"
              "\"seconds\":%.1f,\"epochs\":[%s]}",
              saved ? "true" : "false", saved ? "true" : "false",
              g_train_cancel.load() ? "true" : "false", n_tok, (long long)ndata,
-             filter.tensors, (long long)filter.params, epochs_done, secs,
+             filter.tensors, (long long)filter.params, epochs_done, (long long)nkeep, gate_mean_loss, secs,
              epoch_json.c_str());
     return to_jstr(env, buf);
 }

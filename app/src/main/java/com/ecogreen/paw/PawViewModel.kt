@@ -810,7 +810,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             val result = withContext(Dispatchers.Default) {
                 runCatching {
                     NativeBridge.nativeTrain(base.file.absolutePath, corpus,
-                        out.absolutePath, nCtx, epochs, lr, scope, config.threads)
+                        out.absolutePath, nCtx, epochs, lr, scope, config.threads, 0)
                 }.getOrElse { "{\"ok\":false,\"error\":\"${it.message}\"}" }
             }
             training = false
@@ -1181,6 +1181,65 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         val (_, ds) = TrainLab.prepare(corpus)
         return "${ds.chars} chars · ~${ds.estTokens} tokens · ${ds.uniqueLines} unique lines · " +
             "${ds.duplicatesRemoved} duplicates"
+    }
+
+    /** Gradient-density A/B: same base/data/recipe, ungated vs loss-gated.
+     *  Verdict = final valLoss/ppl per datapoint trained. */
+    fun runGradientDensityExperiment(base: InstalledModel, source: String, pasted: String,
+                                     scope: Int, epochs: Int, lr: Float, nCtx: Int) {
+        if (training || streaming) { status = "Training already running."; return }
+        val corpus = trainCorpus(source, pasted)
+        if (corpus.length < 4000) {
+            trainLabNote = "Experiment needs >=4000 chars corpus (have ${corpus.length})."
+            return
+        }
+        if (scope > 0 && !base.file.name.contains("F32", ignoreCase = true)) {
+            trainLabNote = "Scope beyond norms needs F32 base, or use Norms-only."
+            return
+        }
+        training = true
+        trainLabNote = "Gradient-density A/B running: ungated first, then loss-gated. " +
+            "Same base, data, recipe. Keep plugged in."
+        viewModelScope.launch {
+            unloadModel()
+            suspend fun runOnce(mask: Int, suffix: String): org.json.JSONObject? {
+                val out = java.io.File(store.modelsDir, base.name + suffix + ".gguf")
+                val result = withContext(Dispatchers.Default) {
+                    runCatching { NativeBridge.nativeTrain(base.file.absolutePath, corpus,
+                        out.absolutePath, nCtx, epochs, lr, scope, config.threads, mask) }
+                        .getOrElse { "{\"ok\":false,\"error\":\"${it.message}\"}" }
+                }
+                return runCatching { org.json.JSONObject(result) }.getOrNull()
+            }
+            val ungated = runOnce(0, "-exp-ungated")
+            trainLabNote = "Ungated done. Running loss-gated…"
+            val gated = runOnce(1, "-exp-gated")
+            training = false
+            fun finalVal(o: org.json.JSONObject?): Double {
+                val arr = o?.optJSONArray("epochs") ?: return Double.NaN
+                return if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)
+                    .optDouble("valLoss", Double.NaN) else Double.NaN
+            }
+            val uv = finalVal(ungated); val gv = finalVal(gated)
+            val kept = gated?.optInt("keptDatapoints") ?: 0
+            val total = gated?.optInt("datapoints") ?: 0
+            trainLabNote = "Gradient-density A/B verdict:\n" +
+                "Ungated: valLoss ${"%.3f".format(uv)} (ppl ${"%.1f".format(kotlin.math.exp(uv))}) " +
+                "on $total datapoints\n" +
+                "Gated: valLoss ${"%.3f".format(gv)} (ppl ${"%.1f".format(kotlin.math.exp(gv))}) " +
+                "on $kept/$total datapoints (band p20-p90, mean loss " +
+                "${"%.2f".format(gated?.optDouble("gateMeanLoss") ?: 0.0)})\n" +
+                when {
+                    uv.isNaN() || gv.isNaN() -> "Inconclusive: a run failed — check logs."
+                    gv < uv -> "GATED WINS: lower valLoss training on fewer datapoints. " +
+                        "Gradient density is real on this data/base."
+                    else -> "Ungated wins or ties here. Gating did not help this data/base — " +
+                        "recorded honestly; try larger corpus or wider band."
+                }
+            status = trainLabNote
+            installed.clear(); installed.addAll(
+                runCatching { store.installedModels() }.getOrDefault(emptyList()))
+        }
     }
 
     fun cancelFineTune() {

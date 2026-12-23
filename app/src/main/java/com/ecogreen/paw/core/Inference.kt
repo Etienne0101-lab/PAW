@@ -31,7 +31,7 @@ object NativeBridge {
                                 topP: Float, topK: Int, seed: Long, grammar: String,
                                 sink: TokenSink): String
     external fun nativeTrain(modelPath: String, text: String, outPath: String,
-                             nCtx: Int, epochs: Int, lr: Float, scope: Int, nThreads: Int): String
+                             nCtx: Int, epochs: Int, lr: Float, scope: Int, nThreads: Int, maskMode: Int): String
     external fun nativeTrainCancel()
     external fun nativeTrainProgress(): String
 

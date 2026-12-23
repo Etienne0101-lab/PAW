@@ -406,6 +406,11 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
                             val lr = when (scope) { 0 -> 1e-3f; 4 -> 1e-5f; else -> 5e-5f }
                             vm.runFineTune(base, source, pasted, scope, epochs.toInt(), lr, 256)
                         }
+                        GhostButton("Gradient-density A/B", Modifier.weight(1f)) {
+                            val base = vm.installed.getOrNull(baseIdx) ?: vm.installed.first()
+                            val lr = when (scope) { 0 -> 1e-3f; 4 -> 1e-5f; else -> 5e-5f }
+                            vm.runGradientDensityExperiment(base, source, pasted, scope, epochs.toInt(), lr, 256)
+                        }
                         if (vm.training) GhostButton("Cancel", Modifier.weight(1f)) { vm.cancelFineTune() }
                     }
                     if (vm.training && vm.trainProgress.isNotBlank())
