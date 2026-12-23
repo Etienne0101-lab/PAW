@@ -168,7 +168,7 @@ class Store(context: Context) {
 
     fun loadSkills(): MutableList<SkillRecord> {
         val arr = readList("skills.json"); val out = mutableListOf<SkillRecord>()
-        for (i in 0 until arr.length()) out += SkillRecord.fromJson(arr.getJSONObject(i))
+        for (i in 0 until arr.length()) runCatching { out += SkillRecord.fromJson(arr.getJSONObject(i)) }
         return out
     }
     fun saveSkills(list: List<SkillRecord>) = writeList("skills.json", JSONArray().apply {
@@ -177,7 +177,7 @@ class Store(context: Context) {
 
     fun loadWorkspaces(): MutableList<Workspace> {
         val arr = readList("workspaces.json"); val out = mutableListOf<Workspace>()
-        for (i in 0 until arr.length()) out += Workspace.fromJson(arr.getJSONObject(i))
+        for (i in 0 until arr.length()) runCatching { out += Workspace.fromJson(arr.getJSONObject(i)) }
         return out
     }
     fun saveWorkspaces(list: List<Workspace>) = writeList("workspaces.json", JSONArray().apply {

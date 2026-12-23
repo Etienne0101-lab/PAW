@@ -37,12 +37,12 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     var lastStats by mutableStateOf<GenStats?>(null); private set
     var adaptNote by mutableStateOf(""); private set
 
-    val conversations = mutableStateListOf<Conversation>().apply { addAll(store.loadConversations()) }
+    val conversations = mutableStateListOf<Conversation>().apply { addAll(runCatching { store.loadConversations() }.getOrDefault(emptyList())) }
     var activeConversation by mutableStateOf<Conversation?>(conversations.firstOrNull())
-    val agents = mutableStateListOf<Agent>().apply { addAll(store.loadAgents()) }
-    val memories = mutableStateListOf<MemoryNote>().apply { addAll(store.loadMemories()) }
-    val benchmarks = mutableStateListOf<BenchResult>().apply { addAll(store.loadBenchmarks()) }
-    val installed = mutableStateListOf<InstalledModel>().apply { addAll(store.installedModels()) }
+    val agents = mutableStateListOf<Agent>().apply { addAll(runCatching { store.loadAgents() }.getOrDefault(emptyList())) }
+    val memories = mutableStateListOf<MemoryNote>().apply { addAll(runCatching { store.loadMemories() }.getOrDefault(emptyList())) }
+    val benchmarks = mutableStateListOf<BenchResult>().apply { addAll(runCatching { store.loadBenchmarks() }.getOrDefault(emptyList())) }
+    val installed = mutableStateListOf<InstalledModel>().apply { addAll(runCatching { store.installedModels() }.getOrDefault(emptyList())) }
     var activeModel by mutableStateOf<InstalledModel?>(null); private set
     var downloadProgress by mutableStateOf<DownloadProgress?>(null); private set
     var downloadingId by mutableStateOf<String?>(null); private set
@@ -75,14 +75,22 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     private var genJob: Job? = null
 
     init {
-        Knowledge.restore(store.docsDir)
-        usageToday = store.usageToday()
-        refreshForgeProjects()
-        kbGaps.addAll(store.kbGaps())
-        loadSkills()
-        loadWorkspaces()
-        PawLog.add("PAW started · ${NativeBridge.initInfo()}")
-        refreshHardware()
+        // Startup must never crash on saved state or native load: each step
+        // is isolated, failures land in the log/status instead of the launcher.
+        fun step(name: String, block: () -> Unit) {
+            try { block() } catch (e: Throwable) {
+                PawLog.add("Startup step '$name' failed: ${e.message}")
+                status = "Recovered from startup issue in $name — see Developer logs."
+            }
+        }
+        step("knowledge") { Knowledge.restore(store.docsDir) }
+        step("usage") { usageToday = store.usageToday() }
+        step("forge") { refreshForgeProjects() }
+        step("gaps") { kbGaps.addAll(store.kbGaps()) }
+        step("skills") { loadSkills() }
+        step("workspaces") { loadWorkspaces() }
+        step("native") { PawLog.add("PAW started · ${NativeBridge.initInfo()}") }
+        step("hardware") { refreshHardware() }
         val saved = store.activeModelPath
         activeModel = installed.firstOrNull { it.file.absolutePath == saved } ?: installed.firstOrNull()
         if (conversations.isEmpty()) newConversation()
@@ -197,7 +205,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     fun persistMemories() = store.saveMemories(memories)
 
     fun refreshInstalled() {
-        installed.clear(); installed.addAll(store.installedModels())
+        installed.clear(); installed.addAll(runCatching { store.installedModels() }.getOrDefault(emptyList()))
         if (activeModel == null) activeModel = installed.firstOrNull()
     }
 
@@ -796,7 +804,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             progressJob.cancel()
             val o = runCatching { org.json.JSONObject(result) }.getOrNull()
             if (o?.optBoolean("ok") == true) {
-                installed.clear(); installed.addAll(store.installedModels())
+                installed.clear(); installed.addAll(runCatching { store.installedModels() }.getOrDefault(emptyList()))
                 val epochsArr = o.optJSONArray("epochs")
                 val curve = (0 until (epochsArr?.length() ?: 0)).joinToString(" · ") { i ->
                     val e = epochsArr!!.optJSONObject(i)

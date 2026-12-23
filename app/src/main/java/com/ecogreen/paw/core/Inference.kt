@@ -35,9 +35,10 @@ object NativeBridge {
     external fun nativeTrainCancel()
     external fun nativeTrainProgress(): String
 
-    fun initInfo(): String = if (available) runCatching { nativeInit() }.getOrElse { "native error: ${it.message}" }
-        else "Native library unavailable: $loadError"
-    fun cpuFeatures(): String = if (available) runCatching { nativeCpuFeatures() }.getOrDefault("unknown") else "unknown"
+    fun initInfo(): String = if (!available) "Native library unavailable: $loadError"
+        else try { nativeInit() } catch (e: Throwable) { "native error: ${e.message}" }
+    fun cpuFeatures(): String = if (!available) "unknown"
+        else try { nativeCpuFeatures() } catch (e: Throwable) { "unknown" }
     fun inspect(path: String): JSONObject =
         if (available) runCatching { JSONObject(nativeInspect(path)) }
             .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
