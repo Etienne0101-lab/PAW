@@ -1,0 +1,19 @@
+name: bootstrap
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and unpack PAW v1.9.0
+        run: |
+          curl -L -o /tmp/paw.zip "https://muse.ai/files/1491641867358004/1569353085101753/vr1yjt9qs33jlbm7u6mjnz8s/paw-v1.9.0.zip"
+          echo "f472b91c9e47f0bc422abbd30f52c08306a72afe5c2bf88a8cda269c41d8904a  /tmp/paw.zip" | sha256sum -c -
+          unzip -o /tmp/paw.zip -x ".github/*"
+          git config user.name "Etienne0101-lab"
+          git config user.email "ecosparkinnovationsllc@gmail.com"
+          git add -A
+          git commit -m "v1.9.0: LLM Training Lab - dataset builder, synthetic SFT, cosine LR, checkpoints, perplexity" || echo "nothing to commit"
+          git push
