@@ -511,8 +511,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
     llama_free(ctx);
     llama_model_free(model);
     const double secs = std::chrono::duration<double>(
-        std::chrono::stead
-                                  y_clock::now() - t0).count();
+        std::chrono::steady_clock::now() - t0).count();
     char buf[1024];
     snprintf(buf, sizeof buf,
              "{\"ok\":%s,\"saved\":%s,\"cancelled\":%s,\"tokens\":%d,\"datapoints\":%lld,"
