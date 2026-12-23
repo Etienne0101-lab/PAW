@@ -116,14 +116,14 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 CloudClient.chat(cfg.cloudBaseUrl, store.cloudApiKey, cfg.cloudModel, messages, cfg, onPiece)
             }
         }
-        return engine.generateBlocking(messages, cfg, onPiece)
+        return engine.generateBlocking(messages, cfg, onPiece = onPiece)
     }
 
     /** On-device only generation — never routed to a frontier/cloud leg.
      *  Used for skill self-quiz answering so mastery measures the edge model. */
     suspend fun generateLocal(messages: List<ChatMessage>, cfg: GenConfig,
                               grammar: String = ""): Pair<String, GenStats> =
-        engine.generateBlocking(messages, cfg, grammar) {}
+        engine.generateBlocking(messages, cfg, grammar)
 
     fun sovereignLegs() = Sovereign.legs(config, { store.providerKey(it) }, usageToday)
     fun saveProviderKey(id: String, key: String) {
