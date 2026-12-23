@@ -13,8 +13,8 @@ android {
         applicationId = "com.ecogreen.paw"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1110
-        versionName = "1.11.0"
+        versionCode = 1120
+        versionName = "1.12.0"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild {
             cmake {

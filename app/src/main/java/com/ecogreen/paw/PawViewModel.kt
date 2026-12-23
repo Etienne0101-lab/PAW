@@ -75,7 +75,8 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     private var genJob: Job? = null
 
     // Declared before init: loadSkills/loadWorkspaces run in init (v1.8.3 crash fix)
-    data class Attachment(val name: String, val text: String, val isImage: Boolean)
+    data class Attachment(val name: String, val text: String, val isImage: Boolean,
+                          val bytes: ByteArray = ByteArray(0))
     val chatAttachments = mutableStateListOf<Attachment>()
     var devTeamNote by mutableStateOf("")
     var devTeamRunning by mutableStateOf(false)
@@ -382,6 +383,8 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             teachLocalModel(teachMatch.groupValues[1].trim().trimEnd('.', '?'))
             return
         }
+        val imageAtt = chatAttachments.firstOrNull { it.isImage && it.bytes.isNotEmpty() }
+        if (imageAtt != null) { sendVisionChat(text, agent, imageAtt); return }
         val conv = activeConversation ?: run { newConversation(agent.id); activeConversation!! }
         if (conv.messages.isEmpty()) conv.title = text.take(48)
         conv.agentId = agent.id
@@ -394,8 +397,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         genJob = viewModelScope.launch {
             val attachCtx = if (chatAttachments.isEmpty()) "" else
                 "\n\n[Attached files]\n" + chatAttachments.joinToString("\n\n") { a ->
-                    if (a.isImage) "[Image attached: ${a.name} — no vision model loaded; " +
-                        "describe it or load a multimodal model to analyze pixels]"
+                    if (a.isImage) "[Image attached: ${a.name}]"
                     else "--- ${a.name} ---\n" + a.text.take(12000)
                 }
             val context = buildContext(agent, text) + attachCtx
@@ -1258,6 +1260,51 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         }
     }
 
+    /** Image chat via libmtmd vision pair (SmolVLM-class). */
+    fun sendVisionChat(text: String, agent: Agent, image: Attachment) {
+        val mmproj = installed.firstOrNull { it.file.name.startsWith("mmproj-", true) }
+        val visionModel = installed.firstOrNull {
+            it.file.name.contains("SmolVLM", true) && !it.file.name.startsWith("mmproj-", true)
+        }
+        if (mmproj == null || visionModel == null) {
+            status = "Vision pair not installed. Models tab: download SmolVLM2 500M Vision " +
+                "+ its mmproj (or the 256M pair), then attach the image again."
+            return
+        }
+        val conv = activeConversation ?: run { newConversation(agent.id); activeConversation!! }
+        if (conv.messages.isEmpty()) conv.title = text.take(48)
+        conv.messages += ChatMessage("user", "🖼 ${image.name}\n$text")
+        val assistant = ChatMessage("assistant", "")
+        conv.messages += assistant
+        persistConversations()
+        streaming = true
+        genJob = viewModelScope.launch {
+            unloadModel()
+            val prompt = text.ifBlank { "Describe this image in detail." }
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    NativeBridge.nativeVision(visionModel.file.absolutePath,
+                        mmproj.file.absolutePath, image.bytes, prompt,
+                        config.maxTokens, config.threads) { piece ->
+                        assistant.content += piece; bump(conv)
+                    }
+                }.getOrElse { "{\"ok\":false,\"error\":\"${it.message}\"}" }
+            }
+            streaming = false
+            chatAttachments.remove(image)
+            val o = runCatching { org.json.JSONObject(result) }.getOrNull()
+            if (o?.optBoolean("ok") == true) {
+                assistant.content += "\n\n[vision · ${visionModel.name} · " +
+                    "${o.optInt("generatedTokens")} tok · " +
+                    "${"%.1f".format(o.optDouble("tokensPerSec"))} tok/s · TTFT " +
+                    "${"%.0f".format(o.optDouble("ttftMs"))} ms]"
+            } else {
+                assistant.content = "Vision failed: ${o?.optString("error") ?: result}"
+            }
+            persistConversations()
+        }
+    }
+
     fun addChatAttachment(uri: android.net.Uri) {
         viewModelScope.launch {
             val att = withContext(Dispatchers.IO) { readAttachment(uri) }
@@ -1276,8 +1323,8 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
         } ?: uri.lastPathSegment ?: "file"
         val type = resolver.getType(uri) ?: ""
-        if (type.startsWith("image/")) return Attachment(name, "", true)
         val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        if (type.startsWith("image/")) return Attachment(name, "", true, bytes)
         val text = if (name.endsWith(".docx", true)) runCatching {
             var xml = ""
             java.util.zip.ZipInputStream(bytes.inputStream()).use { zip ->

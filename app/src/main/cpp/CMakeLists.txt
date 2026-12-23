@@ -38,6 +38,19 @@ FetchContent_Declare(llama_cpp
     URL "https://github.com/ggml-org/llama.cpp/archive/refs/tags/${PAW_LLAMA_TAG}.tar.gz")
 FetchContent_MakeAvailable(llama_cpp)
 
+# libmtmd (vision/audio projector) built from the pinned tree directly;
+# tools stay OFF so no CLI executables are configured.
+add_library(mtmd STATIC
+    ${llama_cpp_SOURCE_DIR}/tools/mtmd/mtmd.cpp
+    ${llama_cpp_SOURCE_DIR}/tools/mtmd/mtmd-audio.cpp
+    ${llama_cpp_SOURCE_DIR}/tools/mtmd/clip.cpp
+    ${llama_cpp_SOURCE_DIR}/tools/mtmd/mtmd-helper.cpp)
+target_include_directories(mtmd PUBLIC ${llama_cpp_SOURCE_DIR}/tools/mtmd)
+target_include_directories(mtmd PRIVATE ${llama_cpp_SOURCE_DIR} ${llama_cpp_SOURCE_DIR}/vendor)
+target_compile_features(mtmd PRIVATE cxx_std_17)
+target_compile_options(mtmd PRIVATE -O3 -Wno-cast-qual)
+target_link_libraries(mtmd PUBLIC ggml llama)
+
 add_library(paw_native SHARED paw_jni.cpp)
 target_compile_options(paw_native PRIVATE -O3 -fvisibility=hidden -Wall -Wextra)
-target_link_libraries(paw_native PRIVATE llama android log)
+target_link_libraries(paw_native PRIVATE llama mtmd android log)

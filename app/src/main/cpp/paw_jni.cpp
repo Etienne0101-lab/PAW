@@ -16,6 +16,8 @@
 #include <sys/auxv.h>
 #endif
 #include "llama.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
 #include "ggml.h"
 #include "ggml-opt.h"
 
@@ -350,6 +352,136 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeGenerate(
              "{\"ok\":true,\"cancelled\":%s,\"promptTokens\":%d,\"generatedTokens\":%d,"
              "\"ttftMs\":%.1f,\"totalMs\":%.1f,\"tokensPerSec\":%.2f,\"promptTokensPerSec\":%.2f}",
              cancelled ? "true" : "false", n_prompt, generated, ttft_ms, total_ms, tps, pp_tps);
+    return to_jstr(env, buf);
+}
+
+
+// ===== Vision (v1.12.0): libmtmd + SmolVLM-class projector =====
+// Standalone load (text model + mmproj), image bytes in, streamed text out.
+JNIEXPORT jstring JNICALL
+Java_com_ecogreen_paw_core_NativeBridge_nativeVision(
+        JNIEnv* env, jobject, jstring jModel, jstring jMmproj, jbyteArray jImage,
+        jstring jPrompt, jint maxTokens, jint nThreads, jobject sink) {
+    std::lock_guard<std::mutex> lock(g_mu);
+    auto fail = [&](const std::string& e) {
+        return to_jstr(env, "{\"ok\":false,\"error\":\"" + json_escape(e) + "\"}");
+    };
+    if (g_model) return fail("Unload the inference model first (vision loads its own pair).");
+    g_cancel.store(false);
+    const std::string model_path = jstr(env, jModel);
+    const std::string mmproj_path = jstr(env, jMmproj);
+    const std::string prompt = jstr(env, jPrompt);
+    auto t0 = std::chrono::steady_clock::now();
+
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    llama_model* model = llama_model_load_from_file(model_path.c_str(), mp);
+    if (!model) return fail("Vision model failed to load.");
+    mtmd_context_params mparams = mtmd_context_params_default();
+    mparams.use_gpu = false;
+    mparams.n_threads = nThreads;
+    mparams.print_timings = false;
+    mtmd_context* mctx = mtmd_init_from_file(mmproj_path.c_str(), model, mparams);
+    if (!mctx) { llama_model_free(model); return fail("mmproj failed to load (mismatched pair?)."); }
+    if (!mtmd_support_vision(mctx)) {
+        mtmd_free(mctx); llama_model_free(model);
+        return fail("This mmproj does not support vision input.");
+    }
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = 4096; cp.n_batch = 512; cp.n_ubatch = 128;
+    cp.n_threads = nThreads; cp.n_threads_batch = nThreads;
+    llama_context* ctx = llama_init_from_model(model, cp);
+    if (!ctx) { mtmd_free(mctx); llama_model_free(model); return fail("Vision context failed."); }
+
+    const jsize img_len = env->GetArrayLength(jImage);
+    std::vector<unsigned char> img(img_len);
+    env->GetByteArrayRegion(jImage, 0, img_len, (jbyte*)img.data());
+    mtmd_bitmap* bitmap = mtmd_helper_bitmap_init_from_buf(mctx, img.data(), img.size());
+    if (!bitmap) {
+        llama_free(ctx); mtmd_free(mctx); llama_model_free(model);
+        return fail("Image decode failed (use jpg/png/bmp/gif).");
+    }
+    // Chat template with media marker in the user turn.
+    const std::string marker = mtmd_default_marker();
+    std::string full = marker + "\n" + prompt;
+    const char* tmpl = llama_model_chat_template(model, nullptr);
+    if (tmpl) {
+        llama_chat_message msgs[1] = {{"user", full.c_str()}};
+        std::vector<char> buf(64 * 1024);
+        int32_t len = llama_chat_apply_template(tmpl, msgs, 1, true, buf.data(), (int32_t)buf.size());
+        if (len > 0 && len <= (int32_t)buf.size()) full.assign(buf.data(), len);
+    }
+    mtmd_input_chunks* chunks = mtmd_input_chunks_init();
+    mtmd_input_text text{full.c_str(), true, true};
+    const mtmd_bitmap* bitmaps[1] = {bitmap};
+    int32_t tok_rc = mtmd_tokenize(mctx, chunks, &text, bitmaps, 1);
+    if (tok_rc != 0) {
+        mtmd_input_chunks_free(chunks); mtmd_bitmap_free(bitmap);
+        llama_free(ctx); mtmd_free(mctx); llama_model_free(model);
+        return fail("Vision tokenize failed rc=" + std::to_string(tok_rc));
+    }
+    llama_pos n_past = 0;
+    int32_t eval_rc = mtmd_helper_eval_chunks(mctx, ctx, chunks, 0, 0, 512, true, &n_past);
+    mtmd_input_chunks_free(chunks);
+    mtmd_bitmap_free(bitmap);
+    if (eval_rc != 0) {
+        llama_free(ctx); mtmd_free(mctx); llama_model_free(model);
+        return fail("Vision encode/decode failed rc=" + std::to_string(eval_rc));
+    }
+    auto t_first = std::chrono::steady_clock::now();
+    const llama_vocab* vocab = llama_model_get_vocab(model);
+    llama_sampler* smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.7f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_dist(42));
+    jclass sink_cls = env->GetObjectClass(sink);
+    jmethodID on_token = sink_cls ? env->GetMethodID(sink_cls, "onToken", "(Ljava/lang/String;)V") : nullptr;
+    llama_batch batch = llama_batch_init(1, 0, 1);
+    int generated = 0;
+    std::string pending;
+    while (generated < maxTokens && n_past < 4096) {
+        if (g_cancel.load()) break;
+        llama_token tok = llama_sampler_sample(smpl, ctx, -1);
+        if (llama_vocab_is_eog(vocab, tok)) break;
+        char piece[256];
+        int plen = llama_token_to_piece(vocab, tok, piece, sizeof piece, 0, true);
+        if (plen > 0 && on_token) {
+            pending.append(piece, plen);
+            size_t emit = pending.size();
+            for (size_t i = pending.size(); i-- > 0 && pending.size() - i <= 4;) {
+                unsigned char c = pending[i];
+                if ((c & 0xC0) != 0x80) {
+                    size_t need = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
+                    if (pending.size() - i < need) emit = i;
+                    break;
+                }
+            }
+            if (emit > 0) {
+                jstring js = env->NewStringUTF(pending.substr(0, emit).c_str());
+                env->CallVoidMethod(sink, on_token, js);
+                env->DeleteLocalRef(js);
+                pending.erase(0, emit);
+                if (env->ExceptionCheck()) { env->ExceptionClear(); break; }
+            }
+        }
+        ++generated;
+        batch.n_tokens = 1;
+        batch.token[0] = tok; batch.pos[0] = n_past;
+        batch.n_seq_id[0] = 1; batch.seq_id[0][0] = 0; batch.logits[0] = 1;
+        if (llama_decode(ctx, batch) != 0) break;
+        ++n_past;
+    }
+    auto t_end = std::chrono::steady_clock::now();
+    llama_batch_free(batch);
+    llama_sampler_free(smpl);
+    llama_free(ctx); mtmd_free(mctx); llama_model_free(model);
+    const double ttft = std::chrono::duration<double, std::milli>(t_first - t0).count();
+    const double gen_ms = std::chrono::duration<double, std::milli>(t_end - t_first).count();
+    char buf[256];
+    snprintf(buf, sizeof buf,
+        "{\"ok\":true,\"generatedTokens\":%d,\"ttftMs\":%.1f,\"tokensPerSec\":%.2f}",
+        generated, ttft, gen_ms > 0 ? generated * 1000.0 / gen_ms : 0);
     return to_jstr(env, buf);
 }
 

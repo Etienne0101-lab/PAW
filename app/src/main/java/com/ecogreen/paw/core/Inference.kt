@@ -34,6 +34,9 @@ object NativeBridge {
                              nCtx: Int, epochs: Int, lr: Float, scope: Int, nThreads: Int, maskMode: Int): String
     external fun nativeTrainCancel()
     external fun nativeTrainProgress(): String
+    external fun nativeVision(modelPath: String, mmprojPath: String, image: ByteArray,
+                              prompt: String, maxTokens: Int, nThreads: Int,
+                              sink: TokenSink): String
 
     fun initInfo(): String = if (!available) "Native library unavailable: $loadError"
         else try { nativeInit() } catch (e: Throwable) { "native error: ${e.message}" }
