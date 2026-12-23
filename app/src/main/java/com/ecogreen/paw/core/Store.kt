@@ -111,7 +111,7 @@ class Store(context: Context) {
             .filter { it.isNotBlank() }.toMutableSet()
     fun addDistillHash(hash: String) {
         val set = distillHashes(); set.add(hash)
-        prefs.edit().putString("distillHashes", set.takeLast(5000).joinToString(",")).apply()
+        prefs.edit().putString("distillHashes", set.toList().takeLast(5000).joinToString(",")).apply()
     }
     /** Questions the KB could not answer — the recursive loop's work queue. */
     fun kbGaps(): MutableList<String> =
