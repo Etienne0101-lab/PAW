@@ -1,0 +1,19 @@
+name: bootstrap
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and unpack PAW fix
+        run: |
+          curl -L -o /tmp/paw.zip "https://muse.ai/files/1491641867358004/1646693523436859/lp86w2yc0ecf0ztcyroqgpyd/paw-v1.8.0b.zip"
+          echo "67933fe6b02627ade8105690c51a7cab8a11a15b93a8fd71006bd1ed310f612c  /tmp/paw.zip" | sha256sum -c -
+          unzip -o /tmp/paw.zip -x ".github/*"
+          git config user.name "Etienne0101-lab"
+          git config user.email "ecosparkinnovationsllc@gmail.com"
+          git add -A
+          git commit -m "v1.8.0 fix: named onPiece arg after grammar param" || echo "nothing to commit"
+          git push
