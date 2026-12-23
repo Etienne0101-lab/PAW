@@ -1278,8 +1278,20 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         val type = resolver.getType(uri) ?: ""
         if (type.startsWith("image/")) return Attachment(name, "", true)
         val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-        val text = if (name.endsWith(".docx", true)) Knowledge.extractDocx(bytes)
-            else String(bytes.take(512_000).toByteArray(), Charsets.UTF_8)
+        val text = if (name.endsWith(".docx", true)) runCatching {
+            var xml = ""
+            java.util.zip.ZipInputStream(bytes.inputStream()).use { zip ->
+                var e = zip.nextEntry
+                while (e != null) {
+                    if (e.name == "word/document.xml") {
+                        xml = zip.readBytes().toString(Charsets.UTF_8); break
+                    }
+                    e = zip.nextEntry
+                }
+            }
+            xml.replace(Regex("<w:p[ >]"), "\n<w:p ").replace(Regex("<[^>]+>"), "")
+        }.getOrDefault("")
+        else String(bytes.take(512_000).toByteArray(), Charsets.UTF_8)
         Attachment(name, text, false)
     }.getOrNull()
 
