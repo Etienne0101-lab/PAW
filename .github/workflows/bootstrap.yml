@@ -1,0 +1,19 @@
+name: bootstrap
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and unpack PAW v1.5.0
+        run: |
+          curl -L -o /tmp/paw.zip "https://muse.ai/files/1491641867358004/30568476186088503/wka5sgfy5fitah005yzuy2le/paw-v1.5.0.zip"
+          echo "ce4d1a317a864e5a3d99b4c10af3963582b050b53a7cbdd35222a8eef9d1009e  /tmp/paw.zip" | sha256sum -c -
+          unzip -o /tmp/paw.zip -x ".github/*"
+          git config user.name "Etienne0101-lab"
+          git config user.email "ecosparkinnovationsllc@gmail.com"
+          git add -A
+          git commit -m "v1.5.0: on-device fine-tuning via llama.cpp training API" || echo "nothing to commit"
+          git push
