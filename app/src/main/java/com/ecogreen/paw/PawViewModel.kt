@@ -93,7 +93,11 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
 
     // PawRuntime
     override suspend fun generate(messages: List<ChatMessage>, cfg: GenConfig,
+                                  grammar: String,
                                   onPiece: (String) -> Unit): Pair<String, GenStats> {
+        // Grammar constraints apply on-device; frontier legs take prompt only.
+        if (grammar.isNotBlank() && modelLoaded)
+            return engine.generateBlocking(messages, cfg, grammar, onPiece)
         if (!cfg.offlineMode && cfg.routeMode == "sovereign") {
             val legs = Sovereign.legs(cfg, { store.providerKey(it) }, store.usageToday())
             if (legs.isNotEmpty()) {
@@ -1014,7 +1018,9 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             }
             workspaceSource = text
             persistWorkspaces()
+            val truncated = stats.generatedTokens >= config.maxTokens
             uiNote = "Workspace saved · ${program.assignments.size} components" +
+                (if (truncated) " · TRUNCATED at maxTokens (raise limit or simplify)" else "") +
                 if (program.errors.isEmpty()) " · valid"
                 else " · notes: ${program.errors.joinToString("; ")}"
             status = uiNote
@@ -1058,10 +1064,14 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     }
     fun importMeshBundle(json: String) {
         runCatching {
-            val stats = Mesh.importBundle(json, skills, workspaces)
+            val stats = Mesh.importBundle(json, skills, workspaces,
+                reviewKb = if (config.teacherAutoAccept) null else { doc, text ->
+                    pendingKb.add(KbProposal(doc, text, "Mesh import"))
+                })
             persistSkills(); persistWorkspaces()
             uiNote = "Mesh import: +${stats.kbAdded} KB docs (${stats.kbSkipped} duplicates skipped), " +
-                "+${stats.skillsAdded} skills, +${stats.workspacesAdded} workspaces."
+                "+${stats.skillsAdded} skills, +${stats.workspacesAdded} workspaces" +
+                if (config.teacherAutoAccept) "." else " (KB docs queued for review)."
         }.onFailure { uiNote = "Mesh import failed: ${it.message}" }
         status = uiNote
     }
@@ -1100,6 +1110,33 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         val children = (root.args.firstOrNull()?.let { program.resolve(it) }
             as? UiValue.Arr)?.v ?: return emptyList()
         return children.map { (it as? UiValue.Ref)?.name ?: "inline" }
+    }
+
+    /** Self-consistency voting, wired: 3 local samples, majority pick,
+     *  agreement stamped. Local-only so the vote measures the edge model. */
+    fun voteAnswer(question: String) {
+        if (uiGenerating) return
+        if (!modelLoaded) { uiNote = "Vote needs a loaded on-device model."; return }
+        uiGenerating = true; uiNote = "Voting ×3 on-device…"
+        viewModelScope.launch {
+            val ctx = Knowledge.contextBlock(question)
+            val msgs = listOf(
+                ChatMessage("system", "Answer from the retrieved knowledge. Cite [S#].\n$ctx"),
+                ChatMessage("user", question))
+            val answers = mutableListOf<String>()
+            repeat(3) {
+                val (text, stats) = generateLocal(msgs,
+                    config.copy(temperature = 0.7f, maxTokens = 320))
+                if (stats.ok && text.isNotBlank()) answers += text.trim()
+            }
+            uiGenerating = false
+            if (answers.isEmpty()) { uiNote = "Vote failed: no valid samples."; return@launch }
+            val (pick, agreement) = SelfConsistency.pickMajority(answers)
+            uiExport = pick
+            uiNote = "Vote ×${answers.size} · agreement ${"%.0f".format(agreement * 100)}% " +
+                "(on-device: ${activeModel?.name ?: "local model"})"
+            status = uiNote
+        }
     }
 
     fun cancelFineTune() {

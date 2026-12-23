@@ -59,6 +59,9 @@ fun StudioScreen(vm: PawViewModel, onNavigate: (String) -> Unit) {
                 GhostButton("Modify current", Modifier.weight(1f)) {
                     if (prompt.isNotBlank()) vm.generateWorkspace(prompt, modify = true)
                 }
+                GhostButton("Vote ×3", Modifier.weight(1f)) {
+                    if (prompt.isNotBlank()) vm.voteAnswer(prompt)
+                }
             }
             if (vm.uiNote.isNotBlank())
                 Text(vm.uiNote, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)

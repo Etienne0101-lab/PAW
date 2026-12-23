@@ -6,7 +6,7 @@ sampler chain ahead of temp/top-p/dist. GBNF grammars are generated from
 the component registry (`core/Grammar.kt`): OpenUI Lang (only registered
 components are samplable), strict JSON, and tool calls (only registered
 tool names). Studio generation in Local route uses the OpenUI grammar:
-invalid interface syntax is structurally unsamplable on-device.
+invalid syntax, unregistered components and a missing root are unsamplable on-device; argument counts/types remain parser-checked and truncation is flagged distinctly.
 Frontier/Sovereign legs do not accept GBNF; they remain prompt+validate.
 
 ## Multi-access training & collaboration (PAW Mesh)
@@ -23,8 +23,7 @@ legs. Flows:
 
 ## Amplification stack (measured, not claimed)
 GBNF constrained decoding · RAG with citations · teacher distillation ·
-skill self-quiz mastery (on-device answering) · self-consistency voting
-(`SelfConsistency`) · reflection config tuning with rollback · on-device
+skill self-quiz mastery (on-device answering) · self-consistency voting (Studio Vote ×3, on-device, agreement stamped) · reflection config tuning with rollback · on-device
 fine-tuning (norms→full) · Sovereign pooled frontier legs with honest caps.
 
 ## Researched, not yet integrated (bleeding edge, with reasons)

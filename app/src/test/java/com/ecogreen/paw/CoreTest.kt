@@ -227,4 +227,18 @@ class CoreTest {
         assertTrue(pick.contains("moisture"))
         assertTrue(agreement > 0.0)
     }
+
+    @Test fun grammarRootFirstAndMeshTamperRejected() {
+        assertTrue(Grammar.openUi().contains("root ::= \"root = \" call"))
+        val bundle = Mesh.exportBundle("test", emptyList(),
+            listOf(Workspace(title = "W", source = "root = Stack([h])")))
+        val tampered = bundle.replace("\"W\"", "\"X\"")
+        var rejected = false
+        try { Mesh.importBundle(tampered, mutableListOf(), mutableListOf()) }
+        catch (e: IllegalArgumentException) { rejected = true }
+        assertTrue(rejected)
+        // Untampered bundle imports cleanly (canonical hash verifies)
+        val stats = Mesh.importBundle(bundle, mutableListOf(), mutableListOf())
+        assertTrue(stats.workspacesAdded == 1)
+    }
 }

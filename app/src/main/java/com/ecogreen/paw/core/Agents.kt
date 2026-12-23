@@ -66,7 +66,8 @@ interface PawRuntime {
     val store: Store
     val config: GenConfig
     suspend fun runBenchmark(): BenchResult
-    suspend fun generate(messages: List<ChatMessage>, cfg: GenConfig, onPiece: (String) -> Unit): Pair<String, GenStats>
+    suspend fun generate(messages: List<ChatMessage>, cfg: GenConfig,
+                         grammar: String = "", onPiece: (String) -> Unit): Pair<String, GenStats>
 }
 
 data class AgentStep(val agent: String, val task: String, var output: String = "", var stats: String = "")
@@ -119,7 +120,19 @@ object Orchestrator {
             )
             var output = ""; var statsLine = ""
             repeat(4) { round ->
-                val (text, stats) = rt.generate(messages, cfg) {}
+                var (text, stats) = rt.generate(messages, cfg) {}
+                // Grammar repair: unregistered tool name on-device -> retry
+                // with GBNF so only permitted tool names are samplable.
+                val firstMatch = Regex("\\[TOOL:(\\w+)\\s+([^\\]]+)\\]").find(text.trim())
+                if (firstMatch != null && firstMatch.groupValues[1] !in agent.tools &&
+                    agent.tools.isNotEmpty() && round < 3) {
+                    PawLog.add("Agent ${agent.name}: unregistered tool " +
+                        "${firstMatch.groupValues[1]}; grammar-constrained retry")
+                    val retry = rt.generate(messages + ChatMessage("user",
+                        "Reply with exactly one tool call using a permitted tool."),
+                        cfg, Grammar.toolCall(agent.tools.toList())) {}
+                    if (retry.second.ok && retry.first.isNotBlank()) { text = retry.first; stats = retry.second }
+                }
                 statsLine = stats.line()
                 val toolMatch = Regex("\\[TOOL:(\\w+)\\s+([^\\]]+)\\]").find(text.trim())
                 if (toolMatch != null && round < 3) {

@@ -11,7 +11,7 @@ object Grammar {
     fun openUi(): String {
         val components = ComponentRegistry.specs.joinToString(" | ") { "\"${it.name}\"" }
         return """
-            root ::= stmt ("\n" stmt)* "\n"?
+            root ::= "root = " call ("\n" stmt)* "\n"?
             stmt ::= ident " = " expr
             expr ::= call | string | number | bool | array | ident
             call ::= component "(" args? ")"
