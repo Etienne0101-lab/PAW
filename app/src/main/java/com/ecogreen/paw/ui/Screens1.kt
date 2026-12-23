@@ -171,6 +171,11 @@ fun ChatScreen(vm: PawViewModel, voiceText: String?, clearVoice: () -> Unit,
                                 val lastUser = conv?.messages?.lastOrNull { it.role == "user" }?.content
                                 if (lastUser != null && !vm.streaming) vm.sendChat(lastUser, agent)
                             }) { Text("Regenerate", color = Mist, fontSize = 11.sp) }
+                            TextButton(onClick = {
+                                val q = conv?.messages?.lastOrNull { it.role == "user" }?.content ?: "Chat"
+                                vm.saveToKb(q.take(64), msg.content,
+                                    msg.stats.substringBefore(" · ").ifBlank { "Chat" })
+                            }) { Text("Save to KB", color = Teal, fontSize = 11.sp) }
                         }
                     }
                 }

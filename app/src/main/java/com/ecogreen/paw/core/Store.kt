@@ -105,6 +105,28 @@ class Store(context: Context) {
             JSONObject().put("date", today).put("counts", counts).toString()).apply()
     }
 
+    /** Distillation dedupe ledger: content hashes already in the KB. */
+    fun distillHashes(): MutableSet<String> =
+        (prefs.getString("distillHashes", "") ?: "").split(",")
+            .filter { it.isNotBlank() }.toMutableSet()
+    fun addDistillHash(hash: String) {
+        val set = distillHashes(); set.add(hash)
+        prefs.edit().putString("distillHashes", set.takeLast(5000).joinToString(",")).apply()
+    }
+    /** Questions the KB could not answer — the recursive loop's work queue. */
+    fun kbGaps(): MutableList<String> =
+        runCatching {
+            val arr = JSONArray(prefs.getString("kbGaps", "[]")!!)
+            (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }.toMutableList()
+        }.getOrDefault(mutableListOf())
+    fun addKbGap(question: String) {
+        val gaps = kbGaps()
+        if (question !in gaps) { gaps.add(question); saveKbGaps(gaps) }
+    }
+    fun saveKbGaps(gaps: List<String>) {
+        prefs.edit().putString("kbGaps", JSONArray(gaps.takeLast(100)).toString()).apply()
+    }
+
     var activeModelPath: String
         get() = prefs.getString("activeModel", "") ?: ""
         set(v) { prefs.edit().putString("activeModel", v).apply() }

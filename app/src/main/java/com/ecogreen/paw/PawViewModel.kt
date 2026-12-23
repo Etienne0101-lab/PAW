@@ -65,12 +65,20 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     var forgeReply by mutableStateOf(""); private set
     val forgeChanges = mutableStateListOf<ProposedChange>()
     var forgeRunning by mutableStateOf(false); private set
+    // Distillation / recursive self-improvement (v1.4.0)
+    val pendingKb = mutableStateListOf<KbProposal>()
+    val proposals = mutableStateListOf<ImprovementProposal>()
+    var distillRunning by mutableStateOf(false); private set
+    var distillNote by mutableStateOf(""); private set
+    val kbGaps = mutableStateListOf<String>()
+    private var configSnapshot: GenConfig? = null
     private var genJob: Job? = null
 
     init {
         Knowledge.restore(store.docsDir)
         usageToday = store.usageToday()
         refreshForgeProjects()
+        kbGaps.addAll(store.kbGaps())
         PawLog.add("PAW started · ${NativeBridge.initInfo()}")
         refreshHardware()
         val saved = store.activeModelPath
@@ -93,6 +101,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 }
                 usageToday = store.usageToday()
         refreshForgeProjects()
+        kbGaps.addAll(store.kbGaps())
                 if (r.stats.ok && r.text.isNotBlank()) return r.text to r.stats
                 if (!cfg.localFallback) return r.text to r.stats
                 PawLog.add("Sovereign legs exhausted; falling back to on-device model.")
@@ -362,6 +371,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 }
                 usageToday = store.usageToday()
         refreshForgeProjects()
+        kbGaps.addAll(store.kbGaps())
                 if (assistant.content.isEmpty()) assistant.content = result.text
                 stats = result.stats
                 routeLabel = "sovereign · ${result.providerUsed}/${result.modelUsed}"
@@ -402,6 +412,16 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                     stats = "$routeLabel · " + s.line())
                 conv.messages[conv.messages.lastIndex] = final
                 status = final.stats
+            }
+            if (agent.useRag && Knowledge.search(text).isEmpty() && text.length > 12) {
+                store.addKbGap(text); kbGaps.clear(); kbGaps.addAll(store.kbGaps())
+            }
+            if (config.autoDistill && s?.ok == true) {
+                val reply = conv.messages.lastOrNull()?.content ?: ""
+                val reason = Distill.rejection(reply, store.distillHashes())
+                if (reason == null) {
+                    saveToKb(Distill.slugTitle(text), reply, routeLabel, quiet = true)
+                } else PawLog.add("Auto-distill skipped: $reason")
             }
             agent.runs++; persistAgents()
             conv.updated = System.currentTimeMillis()
@@ -508,7 +528,8 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             }
             busy = false
             result.fold({ project ->
-                refreshForgeProjects(); openForgeProject(project)
+                refreshForgeProjects()
+        kbGaps.addAll(store.kbGaps()); openForgeProject(project)
                 status = "Imported ${project.name}. Pick a file or ask Forge."
             }, { status = "Forge import failed: ${it.message}" })
         }
@@ -572,6 +593,134 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         }
     }
     fun rejectForgeChange(change: ProposedChange) { forgeChanges.remove(change) }
+
+    /** Import generative output into the native KB with provenance + dedupe. */
+    fun saveToKb(title: String, body: String, source: String, quiet: Boolean = false): Boolean {
+        val reason = Distill.rejection(body, store.distillHashes())
+        if (reason != null) {
+            if (!quiet) status = "Not saved to KB: $reason"
+            return false
+        }
+        val proposal = KbProposal(title, body.trim(), source)
+        val chunks = Knowledge.ingest(proposal.docName(), proposal.entryText())
+        Knowledge.persist(store.docsDir)
+        store.addDistillHash(Distill.hash(body))
+        if (!quiet) status = "Saved to knowledge base: ${proposal.docName()} ($chunks chunks, source $source)"
+        else PawLog.add("Auto-distilled to KB: ${proposal.docName()} ($chunks chunks, $source)")
+        return true
+    }
+    fun acceptKb(proposal: KbProposal) {
+        if (saveToKb(proposal.title, proposal.body, proposal.source)) pendingKb.remove(proposal)
+    }
+    fun rejectKb(proposal: KbProposal) { pendingKb.remove(proposal) }
+
+    private suspend fun teacherRun(messages: List<ChatMessage>, label: String) {
+        val (text, stats) = generate(messages, config) {}
+        if (!stats.ok || text.isBlank()) {
+            distillNote = "$label failed: ${stats.error}"
+            return
+        }
+        val items = Distill.parseKb(text, label)
+        if (items.isEmpty()) {
+            // Fallback: whole reply as one entry if it passes the gate.
+            if (saveToKb(label, text, label, quiet = true))
+                distillNote = "$label: reply imported as one KB entry."
+            else distillNote = "$label: no parseable KB entries and reply failed the quality gate."
+            return
+        }
+        var saved = 0
+        items.forEach { item ->
+            if (config.teacherAutoAccept) {
+                if (saveToKb(item.title, item.body, item.source, quiet = true)) saved++
+            } else pendingKb.add(item)
+        }
+        distillNote = if (config.teacherAutoAccept)
+            "$label: $saved/${items.size} entries distilled into KB."
+        else "$label: ${items.size} entries awaiting your review below."
+        PawLog.add(distillNote)
+    }
+
+    fun runTeacher(topic: String) {
+        if (distillRunning || streaming) { status = "Generation already running."; return }
+        if (topic.isBlank()) { status = "Enter a topic for the teacher."; return }
+        distillRunning = true; distillNote = "Teacher working on: $topic"
+        viewModelScope.launch {
+            val existing = Knowledge.contextBlock(topic, 4)
+            teacherRun(Distill.teacherPrompt(topic, existing), "Teacher · $topic")
+            distillRunning = false; status = distillNote
+        }
+    }
+    fun runTeacherTopics() {
+        val topics = config.teacherTopics.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        if (topics.isEmpty()) { status = "Set teacher topics first (comma-separated)."; return }
+        if (distillRunning) return
+        distillRunning = true
+        viewModelScope.launch {
+            topics.forEach { topic ->
+                distillNote = "Teacher working on: $topic"
+                teacherRun(Distill.teacherPrompt(topic, Knowledge.contextBlock(topic, 4)),
+                    "Teacher · $topic")
+            }
+            distillRunning = false; status = distillNote
+        }
+    }
+    fun runGapFill() {
+        if (distillRunning) return
+        val gaps = kbGaps.take(5)
+        if (gaps.isEmpty()) { status = "No KB gaps logged yet — ask RAG agents questions first."; return }
+        distillRunning = true
+        viewModelScope.launch {
+            gaps.forEach { q ->
+                distillNote = "Filling gap: ${q.take(60)}"
+                teacherRun(Distill.gapPrompt(q), "Gap-fill")
+            }
+            store.saveKbGaps(kbGaps.drop(gaps.size))
+            kbGaps.clear(); kbGaps.addAll(store.kbGaps())
+            distillRunning = false; status = distillNote
+        }
+    }
+    fun runReflect() {
+        if (distillRunning || streaming) { status = "Generation already running."; return }
+        distillRunning = true; distillNote = "Reflecting on measured platform data…"
+        viewModelScope.launch {
+            val hw = hardware
+            val report = buildString {
+                appendLine("Config: threads=${config.threads} ctx=${config.ctx} batch=${config.batch} " +
+                    "maxTokens=${config.maxTokens} temperature=${config.temperature} topP=${config.topP} route=${config.routeMode}")
+                appendLine("Knowledge: ${Knowledge.documents.size} documents, ${Knowledge.chunkCount} chunks, ${kbGaps.size} open gaps")
+                appendLine("Usage today: $usageToday")
+                hw?.let { appendLine("Hardware: ${it.cores.size} cores · RAM free ${fmtBytes(it.availRam)}/${fmtBytes(it.totalRam)} · thermal ${it.thermal} · battery ${it.batteryPct}%") }
+                benchmarks.take(5).forEach {
+                    appendLine("Benchmark ${it.model}: ${"%.1f".format(it.tokensPerSec)} tok/s, TTFT ${"%.0f".format(it.ttftMs)} ms, threads=${it.threads}, ctx=${it.ctx}, thermal=${it.thermal}")
+                }
+                agents.forEach { appendLine("Agent ${it.name}: ${it.runs} runs") }
+            }
+            val (text, stats) = generate(Distill.reflectPrompt(report), config) {}
+            distillRunning = false
+            if (!stats.ok || text.isBlank()) { distillNote = "Reflection failed: ${stats.error}"; status = distillNote; return@launch }
+            val parsed = Distill.parseProposals(text)
+            proposals.clear(); proposals.addAll(parsed)
+            distillNote = "Reflection: ${parsed.size} proposal(s) to review. Nothing applied yet."
+            status = distillNote
+        }
+    }
+    fun applyProposal(proposal: ImprovementProposal) {
+        configSnapshot = config.copy()
+        var applied: List<String> = emptyList()
+        updateConfig { applied = Distill.applySettings(it, proposal.settings) }
+        saveToKb("Self-improvement: ${proposal.title}",
+            proposal.rationale + "\nApplied settings: ${proposal.settings}", "Reflection", quiet = true)
+        proposals.remove(proposal)
+        status = if (applied.isEmpty()) "Proposal noted in KB (advice only)."
+            else "Applied ${applied.joinToString(", ")} — Rollback available in Knowledge."
+    }
+    fun rejectProposal(proposal: ImprovementProposal) { proposals.remove(proposal) }
+    fun rollbackConfig() {
+        val snap = configSnapshot ?: run { status = "No config snapshot to roll back to."; return }
+        config = snap; store.config = snap; configSnapshot = null
+        status = "Config rolled back to pre-proposal snapshot."
+    }
+    val hasRollback get() = configSnapshot != null
 
     fun runBenchmarkUi() {
         if (!engine.isLoaded) { status = "Load a model before benchmarking."; return }

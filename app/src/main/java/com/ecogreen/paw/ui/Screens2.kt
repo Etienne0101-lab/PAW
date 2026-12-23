@@ -263,6 +263,71 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
                 }
             }
         }
+
+        item {
+            var topic by remember { mutableStateOf("") }
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("Recursive self-improvement", color = Snow, fontWeight = FontWeight.Bold)
+                Text("Frontier/cloud models (Sovereign Router) or the on-device edge model teach the " +
+                    "knowledge base; later local answers cite what they distilled. Gaps the KB cannot " +
+                    "answer are logged and filled by teacher runs.",
+                    color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+                ToggleRow("Auto-distill chat output", "Strong replies (240+ chars, deduped, refusals filtered) are saved to the KB automatically with provenance.",
+                    vm.config.autoDistill) { on -> vm.updateConfig { it.autoDistill = on } }
+                ToggleRow("Teacher auto-accept", "Teacher entries go straight into the KB. Off = you review each entry first.",
+                    vm.config.teacherAutoAccept) { on -> vm.updateConfig { it.teacherAutoAccept = on } }
+                PawField(topic, { topic = it }, "Teach a topic (e.g. hempcrete curing chemistry)",
+                    Modifier.fillMaxWidth(), singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PawButton(if (vm.distillRunning) "Working…" else "Teach topic",
+                        Modifier.weight(1f), enabled = !vm.distillRunning && topic.isNotBlank()) {
+                        vm.runTeacher(topic)
+                    }
+                    GhostButton("Fill KB gaps (${vm.kbGaps.size})", Modifier.weight(1f)) { vm.runGapFill() }
+                }
+                PawField(vm.config.teacherTopics, { v -> vm.updateConfig { it.teacherTopics = v } },
+                    "Recurring teacher topics (comma-separated)", Modifier.fillMaxWidth(), singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GhostButton("Run all topics", Modifier.weight(1f)) { vm.runTeacherTopics() }
+                    GhostButton("Reflect & improve", Modifier.weight(1f)) { vm.runReflect() }
+                    if (vm.hasRollback) GhostButton("Rollback config", Modifier.weight(1f)) { vm.rollbackConfig() }
+                }
+                if (vm.distillNote.isNotBlank())
+                    Text(vm.distillNote, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
+                if (vm.kbGaps.isNotEmpty()) {
+                    Text("Open gaps:", color = Snow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    vm.kbGaps.take(8).forEach { Text("· $it", color = Mist, fontSize = 11.sp) }
+                }
+            }
+        }
+        if (vm.pendingKb.isNotEmpty()) {
+            item { Text("Teacher entries awaiting review", color = Snow, fontWeight = FontWeight.Bold) }
+            items(vm.pendingKb.toList()) { entry ->
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text(entry.title, color = Snow, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text(entry.source, color = Mist, fontSize = 11.sp)
+                    Text(entry.body.take(1200), color = Mist, fontSize = 12.sp, lineHeight = 17.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PawButton("Accept into KB", Modifier.weight(1f)) { vm.acceptKb(entry) }
+                        GhostButton("Reject", Modifier.weight(1f)) { vm.rejectKb(entry) }
+                    }
+                }
+            }
+        }
+        if (vm.proposals.isNotEmpty()) {
+            item { Text("Self-improvement proposals — nothing applied until you accept",
+                color = Snow, fontWeight = FontWeight.Bold) }
+            items(vm.proposals.toList()) { proposal ->
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text(proposal.describe(), color = Snow, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text(proposal.rationale.take(900), color = Mist, fontSize = 12.sp, lineHeight = 17.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PawButton("Apply", Modifier.weight(1f)) { vm.applyProposal(proposal) }
+                        GhostButton("Reject", Modifier.weight(1f)) { vm.rejectProposal(proposal) }
+                    }
+                }
+            }
+        }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PawField(query, { query = it }, "Semantic search", Modifier.weight(1f), singleLine = true)

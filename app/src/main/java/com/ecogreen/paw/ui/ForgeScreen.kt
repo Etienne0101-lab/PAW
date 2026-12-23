@@ -75,8 +75,12 @@ fun ForgeScreen(vm: PawViewModel) {
                         Modifier.fillMaxWidth(), enabled = !vm.forgeRunning && prompt.isNotBlank()) {
                         vm.runForge(prompt, mode)
                     }
-                    if (vm.forgeReply.isNotBlank())
+                    if (vm.forgeReply.isNotBlank()) {
                         Text(vm.forgeReply.take(6000), color = Mist, fontSize = 12.sp, lineHeight = 17.sp)
+                        GhostButton("Save reply to KB") {
+                            vm.saveToKb("Forge $mode: " + prompt.take(48), vm.forgeReply, "Forge/$mode")
+                        }
+                    }
                 }
             }
             if (vm.forgeChanges.isNotEmpty()) {

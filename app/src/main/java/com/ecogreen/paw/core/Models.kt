@@ -40,6 +40,9 @@ data class GenConfig(
     var providerModels: MutableMap<String, String> = mutableMapOf(),
     var companionUrl: String = "",
     var cloudflareAccountId: String = "",
+    var autoDistill: Boolean = false,   // auto-save strong chat output to KB
+    var teacherAutoAccept: Boolean = false, // teacher entries skip review
+    var teacherTopics: String = "",
     var apiPort: Int = 8080,
     var apiToken: String = "",
     var batteryFloorPct: Int = 15
@@ -54,6 +57,8 @@ data class GenConfig(
         put("providerEnabled", JSONArray(providerEnabled.toList()))
         put("providerModels", JSONObject(providerModels as Map<*, *>))
         put("companionUrl", companionUrl); put("cloudflareAccountId", cloudflareAccountId)
+        put("autoDistill", autoDistill); put("teacherAutoAccept", teacherAutoAccept)
+        put("teacherTopics", teacherTopics)
     }
     companion object {
         fun fromJson(o: JSONObject) = GenConfig(
@@ -82,7 +87,10 @@ data class GenConfig(
                 m
             },
             companionUrl = o.optString("companionUrl", ""),
-            cloudflareAccountId = o.optString("cloudflareAccountId", "")
+            cloudflareAccountId = o.optString("cloudflareAccountId", ""),
+            autoDistill = o.optBoolean("autoDistill", false),
+            teacherAutoAccept = o.optBoolean("teacherAutoAccept", false),
+            teacherTopics = o.optString("teacherTopics", "")
         )
     }
 }

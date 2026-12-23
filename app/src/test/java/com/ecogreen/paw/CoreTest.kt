@@ -10,6 +10,7 @@ import com.ecogreen.paw.core.Sovereign
 import com.ecogreen.paw.core.ChangeKind
 import com.ecogreen.paw.core.ChangeSets
 import com.ecogreen.paw.core.Forge
+import com.ecogreen.paw.core.Distill
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -125,5 +126,33 @@ class CoreTest {
         // Traversal is refused.
         assertTrue(!Forge.writeText(dir, "../escape.txt", "x"))
         dir.deleteRecursively()
+    }
+
+    @Test fun distillParseGateAndWhitelist() {
+        val reply = """
+            <<<KB Hempcrete curing>>>
+            ${"Lime binder carbonates over weeks; keep walls damp and ventilated. ".repeat(4)}
+            <<<END>>>
+        """.trimIndent()
+        val items = Distill.parseKb(reply, "Teacher")
+        assertEquals(1, items.size)
+        assertEquals("Hempcrete curing", items[0].title)
+        assertTrue(items[0].docName().startsWith("teacher/hempcrete-curing-"))
+        assertTrue(Distill.rejection("short", emptySet()) != null)
+        assertTrue(Distill.rejection(items[0].body, setOf(Distill.hash(items[0].body))) != null)
+        assertEquals(null, Distill.rejection(items[0].body, emptySet()))
+        val proposals = Distill.parseProposals("""
+            <<<PROPOSAL More threads>>>
+            Benchmarks show headroom.
+            SET threads=6
+            SET ctx=99999
+            SET shell=1
+            <<<END>>>
+        """.trimIndent())
+        assertEquals(1, proposals.size)
+        assertEquals(mapOf("threads" to "6"), proposals[0].settings)
+        val cfg = GenConfig()
+        assertEquals(listOf("threads"), Distill.applySettings(cfg, proposals[0].settings))
+        assertEquals(6, cfg.threads)
     }
 }
