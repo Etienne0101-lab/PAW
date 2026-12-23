@@ -74,6 +74,18 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     private var configSnapshot: GenConfig? = null
     private var genJob: Job? = null
 
+    // Declared before init: loadSkills/loadWorkspaces run in init (v1.8.3 crash fix)
+    val skills = mutableStateListOf<SkillRecord>()
+    var skillRunning by mutableStateOf(false); private set
+    var skillNote by mutableStateOf(""); private set
+    val workspaces = mutableStateListOf<Workspace>()
+    var activeWorkspace by mutableStateOf<Workspace?>(null); private set
+    var workspaceSource by mutableStateOf(""); private set
+    var uiGenerating by mutableStateOf(false); private set
+    var uiNote by mutableStateOf(""); private set
+    var uiExport by mutableStateOf(""); private set
+    var pendingUiAction by mutableStateOf<String?>(null); private set
+
     init {
         // Startup must never crash on saved state or native load: each step
         // is isolated, failures land in the log/status instead of the launcher.
@@ -824,9 +836,6 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         }
     }
     // Skill acquisition (v1.6.0): directive -> curriculum -> KB -> self-quiz -> reteach
-    val skills = mutableStateListOf<SkillRecord>()
-    var skillRunning by mutableStateOf(false); private set
-    var skillNote by mutableStateOf(""); private set
 
     fun loadSkills() { skills.clear(); skills.addAll(store.loadSkills()) }
     private fun persistSkills() = store.saveSkills(skills)
@@ -933,13 +942,6 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     fun deleteSkill(skill: SkillRecord) { skills.remove(skill); persistSkills() }
 
     // AGIE generative UI (v1.7.0)
-    val workspaces = mutableStateListOf<Workspace>()
-    var activeWorkspace by mutableStateOf<Workspace?>(null); private set
-    var workspaceSource by mutableStateOf(""); private set
-    var uiGenerating by mutableStateOf(false); private set
-    var uiNote by mutableStateOf(""); private set
-    var uiExport by mutableStateOf(""); private set
-    var pendingUiAction by mutableStateOf<String?>(null); private set
 
     fun loadWorkspaces() {
         workspaces.clear(); workspaces.addAll(store.loadWorkspaces())
