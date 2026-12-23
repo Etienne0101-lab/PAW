@@ -503,11 +503,16 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
     ggml_opt_dataset_free(dataset);
 
     bool saved = false;
-    if (epochs_done > 0) saved = llama_model_save_to_file(model, out_path.c_str());
+    if (epochs_done > 0) {        
+        llama_model_save_to_file(model, out_path.c_str());  // void in b5740        
+            FILE* f = fopen(out_path.c_str(), "rb");        
+        if (f) { fseek(f, 0, SEEK_END); saved = ftell(f) > 1024 * 1024; fclose(f); }    
+    }
     llama_free(ctx);
     llama_model_free(model);
     const double secs = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - t0).count();
+        std::chrono::stead
+                                  y_clock::now() - t0).count();
     char buf[1024];
     snprintf(buf, sizeof buf,
              "{\"ok\":%s,\"saved\":%s,\"cancelled\":%s,\"tokens\":%d,\"datapoints\":%lld,"
