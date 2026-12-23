@@ -11,6 +11,7 @@ import com.ecogreen.paw.core.ChangeKind
 import com.ecogreen.paw.core.ChangeSets
 import com.ecogreen.paw.core.Forge
 import com.ecogreen.paw.core.Distill
+import com.ecogreen.paw.core.SkillBuilder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -154,5 +155,20 @@ class CoreTest {
         val cfg = GenConfig()
         assertEquals(listOf("threads"), Distill.applySettings(cfg, proposals[0].settings))
         assertEquals(6, cfg.threads)
+    }
+
+    @Test fun skillCurriculumQuizAndScoreParse() {
+        val (title, modules) = SkillBuilder.parseCurriculum("""
+            <<<SKILL Rust for Embedded>>>
+            <<<MODULE Ownership | Explain move/borrow/lifetimes>>>
+            <<<MODULE no_std | Build without the standard library>>>
+        """.trimIndent())
+        assertEquals("Rust for Embedded", title)
+        assertEquals(2, modules.size)
+        assertEquals("Ownership", modules[0].title)
+        val quiz = SkillBuilder.parseQuiz("<<<Q What is a borrow?>>>\n<<<A A reference with a lifetime>>>")
+        assertEquals(1, quiz.size)
+        assertEquals(0.8, SkillBuilder.parseScore("SCORE 0.8 missing lifetimes"), 0.001)
+        assertEquals(0.0, SkillBuilder.parseScore("no score here"), 0.001)
     }
 }

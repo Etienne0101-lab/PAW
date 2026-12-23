@@ -79,6 +79,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         usageToday = store.usageToday()
         refreshForgeProjects()
         kbGaps.addAll(store.kbGaps())
+        loadSkills()
         PawLog.add("PAW started · ${NativeBridge.initInfo()}")
         refreshHardware()
         val saved = store.activeModelPath
@@ -102,6 +103,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 usageToday = store.usageToday()
         refreshForgeProjects()
         kbGaps.addAll(store.kbGaps())
+        loadSkills()
                 if (r.stats.ok && r.text.isNotBlank()) return r.text to r.stats
                 if (!cfg.localFallback) return r.text to r.stats
                 PawLog.add("Sovereign legs exhausted; falling back to on-device model.")
@@ -372,6 +374,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 usageToday = store.usageToday()
         refreshForgeProjects()
         kbGaps.addAll(store.kbGaps())
+        loadSkills()
                 if (assistant.content.isEmpty()) assistant.content = result.text
                 stats = result.stats
                 routeLabel = "sovereign · ${result.providerUsed}/${result.modelUsed}"
@@ -529,7 +532,8 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             busy = false
             result.fold({ project ->
                 refreshForgeProjects()
-        kbGaps.addAll(store.kbGaps()); openForgeProject(project)
+        kbGaps.addAll(store.kbGaps())
+        loadSkills(); openForgeProject(project)
                 status = "Imported ${project.name}. Pick a file or ask Forge."
             }, { status = "Forge import failed: ${it.message}" })
         }
@@ -799,6 +803,99 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             PawLog.add(trainNote)
         }
     }
+    // Skill acquisition (v1.6.0): directive -> curriculum -> KB -> self-quiz -> reteach
+    val skills = mutableStateListOf<SkillRecord>()
+    var skillRunning by mutableStateOf(false); private set
+    var skillNote by mutableStateOf(""); private set
+
+    fun loadSkills() { skills.clear(); skills.addAll(store.loadSkills()) }
+    private fun persistSkills() = store.saveSkills(skills)
+
+    fun runSkillBuild(directive: String, reteachRounds: Int = 1) {
+        if (skillRunning || streaming || training) { status = "Generation already running."; return }
+        if (directive.isBlank()) { status = "Give PAW a directive, e.g. 'Teach yourself Rust for embedded systems'."; return }
+        skillRunning = true
+        viewModelScope.launch {
+            skillNote = "Designing curriculum for: $directive"
+            val (currText, currStats) = generate(SkillBuilder.curriculumPrompt(directive), config) {}
+            if (!currStats.ok || currText.isBlank()) {
+                skillRunning = false; skillNote = "Curriculum failed: ${currStats.error}"; status = skillNote
+                return@launch
+            }
+            val (title, modules) = SkillBuilder.parseCurriculum(currText)
+            if (modules.isEmpty()) {
+                skillRunning = false
+                skillNote = "Teacher did not emit a parseable curriculum. Try rephrasing the directive."
+                status = skillNote; return@launch
+            }
+            val skill = SkillRecord(directive = directive, title = title,
+                modules = modules.map { it.title })
+            skills.add(0, skill); persistSkills()
+            var entries = 0
+            modules.forEachIndexed { i, module ->
+                skillNote = "Learning module ${i + 1}/${modules.size}: ${module.title}"
+                val (text, stats) = generate(
+                    SkillBuilder.modulePrompt(title, module, Knowledge.contextBlock(module.title, 3)),
+                    config) {}
+                if (stats.ok && text.isNotBlank()) {
+                    val items = Distill.parseKb(text, "Skill · $title")
+                    if (items.isEmpty()) {
+                        if (saveToKb("$title: ${module.title}", text, "Skill · $title", quiet = true)) entries++
+                    } else items.forEach { item ->
+                        if (saveToKb(item.title, item.body, item.source, quiet = true)) entries++
+                    }
+                }
+            }
+            skill.kbEntries = entries
+            // Self-quiz loop: teacher asks, PAW answers from its KB, teacher grades, gaps reteach.
+            var round = 0
+            var mastery = 0.0
+            while (round <= reteachRounds) {
+                skillNote = "Self-quiz round ${round + 1}: generating questions…"
+                val (quizText, quizStats) = generate(
+                    SkillBuilder.quizPrompt(title, skill.modules), config) {}
+                val quiz = if (quizStats.ok) SkillBuilder.parseQuiz(quizText) else emptyList()
+                if (quiz.isEmpty()) { skillNote = "Quiz generation failed; skill saved without mastery score."; break }
+                var total = 0.0
+                val gaps = mutableListOf<String>()
+                quiz.forEachIndexed { qi, (q, expected) ->
+                    skillNote = "Self-quiz round ${round + 1}: answering ${qi + 1}/${quiz.size} from KB…"
+                    val ctx = Knowledge.contextBlock(q, 4)
+                    val (answer, aStats) = generate(listOf(
+                        ChatMessage("system", "Answer from the retrieved knowledge. Cite [S#].\n" + ctx),
+                        ChatMessage("user", q)), config) {}
+                    val (gradeText, _) = generate(
+                        SkillBuilder.gradePrompt(q, expected, if (aStats.ok) answer else ""), config) {}
+                    val score = SkillBuilder.parseScore(gradeText)
+                    total += score
+                    if (score < 0.7) gaps += q
+                }
+                mastery = total / quiz.size
+                skill.mastery = mastery; skill.iterations = round + 1
+                skill.updatedAt = System.currentTimeMillis(); persistSkills()
+                skillNote = "Round ${round + 1} mastery ${"%.0f".format(mastery * 100)}% " +
+                    "(${quiz.size} questions, ${gaps.size} gaps)"
+                if (gaps.isEmpty() || round == reteachRounds) break
+                gaps.forEach { q ->
+                    skillNote = "Reteaching gap: ${q.take(60)}"
+                    val (text, stats) = generate(Distill.gapPrompt(q), config) {}
+                    if (stats.ok) Distill.parseKb(text, "Skill · $title").forEach { item ->
+                        if (saveToKb(item.title, item.body, item.source, quiet = true)) skill.kbEntries++
+                    }
+                }
+                round++
+            }
+            persistSkills()
+            skillRunning = false
+            skillNote = "Skill learned: $title · ${modules.size} modules · ${skill.kbEntries} KB entries · " +
+                "mastery ${"%.0f".format(skill.mastery * 100)}% after ${skill.iterations} round(s). " +
+                "Ask chat about it, or fine-tune on the KB to bake it into weights."
+            status = skillNote
+            PawLog.add(skillNote)
+        }
+    }
+    fun deleteSkill(skill: SkillRecord) { skills.remove(skill); persistSkills() }
+
     fun cancelFineTune() {
         if (training) { NativeBridge.nativeTrainCancel(); trainNote = "Cancelling after current epoch…" }
     }

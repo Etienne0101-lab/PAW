@@ -503,10 +503,10 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
     ggml_opt_dataset_free(dataset);
 
     bool saved = false;
-    if (epochs_done > 0) {        
-        llama_model_save_to_file(model, out_path.c_str());  // void in b5740        
-            FILE* f = fopen(out_path.c_str(), "rb");        
-        if (f) { fseek(f, 0, SEEK_END); saved = ftell(f) > 1024 * 1024; fclose(f); }    
+    if (epochs_done > 0) {
+        llama_model_save_to_file(model, out_path.c_str());  // void in b5740
+        FILE* f = fopen(out_path.c_str(), "rb");
+        if (f) { fseek(f, 0, SEEK_END); saved = ftell(f) > 1024 * 1024; fclose(f); }
     }
     llama_free(ctx);
     llama_model_free(model);

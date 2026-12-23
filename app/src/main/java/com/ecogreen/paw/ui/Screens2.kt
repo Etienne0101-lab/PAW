@@ -301,6 +301,39 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
             }
         }
 
+
+        item {
+            var directive by remember { mutableStateOf("") }
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("Teach PAW a skill", color = Snow, fontWeight = FontWeight.Bold)
+                Text("Give a directive and PAW builds itself in real time: curriculum → teacher distills " +
+                    "each module into the KB → self-quiz from the KB → reteaches its gaps → mastery score. " +
+                    "Examples: 'Teach yourself Rust for embedded systems', 'Learn to build event-driven " +
+                    "microservice architectures', 'Master hempcrete structural engineering'.",
+                    color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+                PawField(directive, { directive = it }, "Directive…", Modifier.fillMaxWidth())
+                PawButton(if (vm.skillRunning) "Learning…" else "Build this skill",
+                    Modifier.fillMaxWidth(), enabled = !vm.skillRunning && directive.isNotBlank()) {
+                    vm.runSkillBuild(directive)
+                }
+                if (vm.skillNote.isNotBlank())
+                    Text(vm.skillNote, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
+                vm.skills.forEach { skill ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(skill.title, color = Snow, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("mastery ${"%.0f".format(skill.mastery * 100)}% · ${skill.modules.size} modules · " +
+                                "${skill.kbEntries} KB entries · ${skill.iterations} round(s)",
+                                color = Mist, fontSize = 11.sp)
+                            Text(skill.modules.joinToString(" → "), color = Mist, fontSize = 11.sp, lineHeight = 15.sp)
+                        }
+                        IconButton(onClick = { vm.deleteSkill(skill) }) {
+                            Icon(Icons.Default.DeleteOutline, "Delete skill", tint = Rose)
+                        }
+                    }
+                }
+            }
+        }
         item {
             var baseIdx by remember { mutableStateOf(0) }
             var source by remember { mutableStateOf("kb") }

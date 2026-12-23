@@ -166,6 +166,15 @@ class Store(context: Context) {
         list.forEach { put(JSONObject().apply { put("id", it.id); put("text", it.text); put("kind", it.kind); put("ts", it.ts) }) }
     })
 
+    fun loadSkills(): MutableList<SkillRecord> {
+        val arr = readList("skills.json"); val out = mutableListOf<SkillRecord>()
+        for (i in 0 until arr.length()) out += SkillRecord.fromJson(arr.getJSONObject(i))
+        return out
+    }
+    fun saveSkills(list: List<SkillRecord>) = writeList("skills.json", JSONArray().apply {
+        list.forEach { put(it.toJson()) }
+    })
+
     fun loadBenchmarks(): MutableList<BenchResult> {
         val arr = readList("benchmarks.json"); val out = mutableListOf<BenchResult>()
         for (i in 0 until arr.length()) out += BenchResult.fromJson(arr.getJSONObject(i))
