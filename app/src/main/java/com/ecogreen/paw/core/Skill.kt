@@ -21,6 +21,9 @@ data class SkillRecord(
     var mastery: Double = 0.0,          // 0..1, from self-quiz grading
     var iterations: Int = 0,
     var kbEntries: Int = 0,
+    var pendingEntries: Int = 0,
+    var answeringModel: String = "",
+    val docs: MutableList<String> = mutableListOf(),
     val createdAt: Long = System.currentTimeMillis(),
     var updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -28,6 +31,8 @@ data class SkillRecord(
         put("id", id); put("directive", directive); put("title", title)
         put("modules", JSONArray(modules)); put("mastery", mastery)
         put("iterations", iterations); put("kbEntries", kbEntries)
+        put("pendingEntries", pendingEntries); put("answeringModel", answeringModel)
+        put("docs", JSONArray(docs))
         put("createdAt", createdAt); put("updatedAt", updatedAt)
     }
     companion object {
@@ -38,6 +43,9 @@ data class SkillRecord(
                 o.optString("title"),
                 (0 until mods.length()).map { mods.optString(it) },
                 o.optDouble("mastery"), o.optInt("iterations"), o.optInt("kbEntries"),
+                o.optInt("pendingEntries"), o.optString("answeringModel"),
+                (0 until (o.optJSONArray("docs")?.length() ?: 0))
+                    .map { o.optJSONArray("docs")!!.optString(it) }.toMutableList(),
                 o.optLong("createdAt"), o.optLong("updatedAt"))
         }
     }

@@ -63,6 +63,9 @@ object Knowledge {
     /** Full KB text for use as a fine-tuning corpus. */
     fun allText(limitChars: Int = 400_000): String =
         chunks.joinToString("\n\n") { it.text }.take(limitChars)
+    /** Corpus restricted to specific documents (per-skill fine-tuning). */
+    fun textForDocs(docs: Collection<String>, limitChars: Int = 400_000): String =
+        chunks.filter { it.doc in docs }.joinToString("\n\n") { it.text }.take(limitChars)
     fun clear() = chunks.clear()
 
     data class Hit(val chunk: DocChunk, val score: Float)

@@ -118,6 +118,11 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         return engine.generateBlocking(messages, cfg, onPiece)
     }
 
+    /** On-device only generation — never routed to a frontier/cloud leg.
+     *  Used for skill self-quiz answering so mastery measures the edge model. */
+    suspend fun generateLocal(messages: List<ChatMessage>, cfg: GenConfig): Pair<String, GenStats> =
+        engine.generateBlocking(messages, cfg) {}
+
     fun sovereignLegs() = Sovereign.legs(config, { store.providerKey(it) }, usageToday)
     fun saveProviderKey(id: String, key: String) {
         store.setProviderKey(id, key)
@@ -733,6 +738,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
 
     fun trainCorpus(source: String, pasted: String): String = when (source) {
         "kb" -> Knowledge.allText()
+        "skill" -> skills.firstOrNull()?.let { Knowledge.textForDocs(it.docs) } ?: ""
         "chats" -> conversations.joinToString("\n\n") { c ->
             c.messages.joinToString("\n") { m -> "${m.role}: ${m.content}" }
         }.take(400_000)
@@ -839,10 +845,13 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                     config) {}
                 if (stats.ok && text.isNotBlank()) {
                     val items = Distill.parseKb(text, "Skill · $title")
-                    if (items.isEmpty()) {
-                        if (saveToKb("$title: ${module.title}", text, "Skill · $title", quiet = true)) entries++
-                    } else items.forEach { item ->
-                        if (saveToKb(item.title, item.body, item.source, quiet = true)) entries++
+                        .ifEmpty { listOf(KbProposal("$title: ${module.title}", text, "Skill · $title")) }
+                    items.forEach { item ->
+                        if (config.teacherAutoAccept) {
+                            if (saveToKb(item.title, item.body, item.source, quiet = true)) {
+                                entries++; skill.docs.add(item.docName())
+                            }
+                        } else { pendingKb.add(item); skill.pendingEntries++ }
                     }
                 }
             }
@@ -850,6 +859,13 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             // Self-quiz loop: teacher asks, PAW answers from its KB, teacher grades, gaps reteach.
             var round = 0
             var mastery = 0.0
+            if (!modelLoaded) {
+                skillNote = "Skill saved without mastery score: load an on-device model " +
+                    "so the self-quiz measures the edge model, not the teacher."
+                persistSkills(); skillRunning = false; status = skillNote
+                PawLog.add(skillNote); return@launch
+            }
+            skill.answeringModel = activeModel?.name ?: "on-device model"
             while (round <= reteachRounds) {
                 skillNote = "Self-quiz round ${round + 1}: generating questions…"
                 val (quizText, quizStats) = generate(
@@ -861,9 +877,9 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 quiz.forEachIndexed { qi, (q, expected) ->
                     skillNote = "Self-quiz round ${round + 1}: answering ${qi + 1}/${quiz.size} from KB…"
                     val ctx = Knowledge.contextBlock(q, 4)
-                    val (answer, aStats) = generate(listOf(
+                    val (answer, aStats) = generateLocal(listOf(
                         ChatMessage("system", "Answer from the retrieved knowledge. Cite [S#].\n" + ctx),
-                        ChatMessage("user", q)), config) {}
+                        ChatMessage("user", q)), config)
                     val (gradeText, _) = generate(
                         SkillBuilder.gradePrompt(q, expected, if (aStats.ok) answer else ""), config) {}
                     val score = SkillBuilder.parseScore(gradeText)
@@ -874,21 +890,27 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 skill.mastery = mastery; skill.iterations = round + 1
                 skill.updatedAt = System.currentTimeMillis(); persistSkills()
                 skillNote = "Round ${round + 1} mastery ${"%.0f".format(mastery * 100)}% " +
-                    "(${quiz.size} questions, ${gaps.size} gaps)"
+                    "(${quiz.size} questions, ${gaps.size} gaps, answered on-device by ${skill.answeringModel})"
                 if (gaps.isEmpty() || round == reteachRounds) break
                 gaps.forEach { q ->
                     skillNote = "Reteaching gap: ${q.take(60)}"
                     val (text, stats) = generate(Distill.gapPrompt(q), config) {}
                     if (stats.ok) Distill.parseKb(text, "Skill · $title").forEach { item ->
-                        if (saveToKb(item.title, item.body, item.source, quiet = true)) skill.kbEntries++
+                        if (config.teacherAutoAccept) {
+                            if (saveToKb(item.title, item.body, item.source, quiet = true)) {
+                                skill.kbEntries++; skill.docs.add(item.docName())
+                            }
+                        } else { pendingKb.add(item); skill.pendingEntries++ }
                     }
                 }
                 round++
             }
             persistSkills()
             skillRunning = false
-            skillNote = "Skill learned: $title · ${modules.size} modules · ${skill.kbEntries} KB entries · " +
-                "mastery ${"%.0f".format(skill.mastery * 100)}% after ${skill.iterations} round(s). " +
+            skillNote = "Skill learned: $title · ${modules.size} modules · ${skill.kbEntries} KB entries" +
+                (if (skill.pendingEntries > 0) " (+${skill.pendingEntries} awaiting review)" else "") +
+                " · mastery ${"%.0f".format(skill.mastery * 100)}% (on-device: ${skill.answeringModel}) " +
+                "after ${skill.iterations} round(s). " +
                 "Ask chat about it, or fine-tune on the KB to bake it into weights."
             status = skillNote
             PawLog.add(skillNote)

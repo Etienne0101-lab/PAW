@@ -171,4 +171,14 @@ class CoreTest {
         assertEquals(0.8, SkillBuilder.parseScore("SCORE 0.8 missing lifetimes"), 0.001)
         assertEquals(0.0, SkillBuilder.parseScore("no score here"), 0.001)
     }
+
+    @Test fun knowledgeCorpusFilterByDocs() {
+        Knowledge.clear()
+        Knowledge.ingest("teacher/rust-20261222.md", "ownership borrow lifetimes ".repeat(20))
+        Knowledge.ingest("teacher/other-20261222.md", "unrelated content here ".repeat(20))
+        val skillOnly = Knowledge.textForDocs(listOf("teacher/rust-20261222.md"))
+        assertTrue(skillOnly.contains("ownership"))
+        assertTrue(!skillOnly.contains("unrelated"))
+        Knowledge.clear()
+    }
 }

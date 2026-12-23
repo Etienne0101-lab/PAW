@@ -322,8 +322,11 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(skill.title, color = Snow, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("mastery ${"%.0f".format(skill.mastery * 100)}% · ${skill.modules.size} modules · " +
-                                "${skill.kbEntries} KB entries · ${skill.iterations} round(s)",
+                            Text("mastery ${"%.0f".format(skill.mastery * 100)}%" +
+                                (if (skill.answeringModel.isNotBlank()) " (on-device: ${skill.answeringModel})" else "") +
+                                " · ${skill.modules.size} modules · ${skill.kbEntries} KB entries" +
+                                (if (skill.pendingEntries > 0) " (+${skill.pendingEntries} pending review)" else "") +
+                                " · ${skill.iterations} round(s)",
                                 color = Mist, fontSize = 11.sp)
                             Text(skill.modules.joinToString(" → "), color = Mist, fontSize = 11.sp, lineHeight = 15.sp)
                         }
@@ -363,7 +366,7 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
                     }
                     Text("Corpus", color = Snow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("kb" to "Knowledge base", "chats" to "Chat history", "paste" to "Paste text")
+                        listOf("kb" to "Knowledge base", "skill" to "Latest skill", "chats" to "Chat history", "paste" to "Paste text")
                             .forEach { (id, label) ->
                                 FilterChip(selected = source == id, onClick = { source = id },
                                     label = { Text(label, fontSize = 11.sp) },
