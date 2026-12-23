@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,6 +30,7 @@ enum class Screen(val label: String, val icon: ImageVector) {
     MODELS("Models", Icons.Default.Memory),
     AGENTS("Agents", Icons.Default.Groups),
     FORGE("Forge", Icons.Default.Code),
+    STUDIO("Studio", Icons.Default.AutoAwesome),
     HARDWARE("Hardware", Icons.Default.Speed),
     KNOWLEDGE("Knowledge", Icons.Default.MenuBook),
     DEV("Developer", Icons.Default.Terminal)
@@ -118,6 +120,15 @@ fun PawApp(vm: PawViewModel) {
                     Screen.MODELS -> ModelsScreen(vm) { modelPicker.launch(arrayOf("*/*")) }
                     Screen.AGENTS -> AgentsScreen(vm)
                     Screen.FORGE -> ForgeScreen(vm)
+                    Screen.STUDIO -> StudioScreen(vm) { tab ->
+                        screen = when (tab.lowercase()) {
+                            "chat" -> Screen.CHAT; "models" -> Screen.MODELS
+                            "agents" -> Screen.AGENTS; "forge" -> Screen.FORGE
+                            "hardware" -> Screen.HARDWARE; "knowledge" -> Screen.KNOWLEDGE
+                            "developer" -> Screen.DEV; "studio" -> Screen.STUDIO
+                            else -> Screen.COMMAND
+                        }
+                    }
                     Screen.HARDWARE -> HardwareScreen(vm)
                     Screen.KNOWLEDGE -> KnowledgeScreen(vm) { docPicker.launch(arrayOf("*/*")) }
                     Screen.DEV -> DevScreen(vm)

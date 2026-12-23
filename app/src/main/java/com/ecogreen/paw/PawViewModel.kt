@@ -80,6 +80,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         refreshForgeProjects()
         kbGaps.addAll(store.kbGaps())
         loadSkills()
+        loadWorkspaces()
         PawLog.add("PAW started · ${NativeBridge.initInfo()}")
         refreshHardware()
         val saved = store.activeModelPath
@@ -917,6 +918,126 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         }
     }
     fun deleteSkill(skill: SkillRecord) { skills.remove(skill); persistSkills() }
+
+    // AGIE generative UI (v1.7.0)
+    val workspaces = mutableStateListOf<Workspace>()
+    var activeWorkspace by mutableStateOf<Workspace?>(null); private set
+    var workspaceSource by mutableStateOf(""); private set
+    var uiGenerating by mutableStateOf(false); private set
+    var uiNote by mutableStateOf(""); private set
+    var uiExport by mutableStateOf(""); private set
+    var pendingUiAction by mutableStateOf<String?>(null); private set
+
+    fun loadWorkspaces() {
+        workspaces.clear(); workspaces.addAll(store.loadWorkspaces())
+        activeWorkspace = workspaces.firstOrNull()
+        workspaceSource = activeWorkspace?.source ?: ""
+    }
+    private fun persistWorkspaces() = store.saveWorkspaces(workspaces)
+    fun openWorkspace(ws: Workspace) { activeWorkspace = ws; workspaceSource = ws.source }
+    fun deleteWorkspace(ws: Workspace) {
+        workspaces.remove(ws); persistWorkspaces()
+        if (activeWorkspace?.id == ws.id) {
+            activeWorkspace = workspaces.firstOrNull()
+            workspaceSource = activeWorkspace?.source ?: ""
+        }
+    }
+    fun applyWorkspaceSource(source: String) {
+        val program = OpenUiParser.parse(source)
+        workspaceSource = source
+        val ws = activeWorkspace ?: Workspace(title = "Workspace", source = source)
+            .also { workspaces.add(0, it); activeWorkspace = it }
+        ws.source = source; ws.updatedAt = System.currentTimeMillis()
+        persistWorkspaces()
+        uiNote = if (program.errors.isEmpty()) "Workspace applied and saved."
+            else "Applied with validation notes: ${program.errors.joinToString("; ")}"
+    }
+    fun loadExampleWorkspace() {
+        val src = """
+            root = Stack([h, sub, hw, kb, chart, btn])
+            h = Heading("PAW Command Workspace")
+            sub = Text("Generated interface, rendered natively. Live cards read real device state.")
+            hw = HardwareCard()
+            kb = KnowledgeCard()
+            chart = BarChart("Skill mastery %", ["Rust", "Hempcrete", "Agents"], [72, 58, 81])
+            btn = Button("Teach PAW a new skill", "open_tab:knowledge")
+        """.trimIndent()
+        val ws = Workspace(title = "Example workspace", source = src)
+        workspaces.add(0, ws); activeWorkspace = ws; workspaceSource = src
+        persistWorkspaces(); uiNote = "Example workspace loaded."
+    }
+    fun generateWorkspace(prompt: String, modify: Boolean = false) {
+        if (uiGenerating || streaming) { status = "Generation already running."; return }
+        uiGenerating = true; uiExport = ""
+        uiNote = if (modify) "Modifying workspace…" else "Generating workspace…"
+        viewModelScope.launch {
+            val userText = if (modify && workspaceSource.isNotBlank())
+                "Modify this OpenUI Lang workspace per instruction. Output the complete revised program only.\n" +
+                "Instruction: $prompt\nCurrent:\n$workspaceSource"
+            else "Create a workspace for: $prompt"
+            val sb = StringBuilder()
+            val (text, stats) = generate(listOf(
+                ChatMessage("system", OpenUiParser.systemPrompt()),
+                ChatMessage("user", userText)), config) { piece ->
+                sb.append(piece)
+                // Progressive rendering: parse the valid prefix as it streams.
+                val partial = OpenUiParser.parse(sb.toString())
+                if (partial.root != null) workspaceSource = sb.toString()
+            }
+            uiGenerating = false
+            if (!stats.ok || text.isBlank()) {
+                uiNote = "Generation failed: ${stats.error}"; status = uiNote; return@launch
+            }
+            val program = OpenUiParser.parse(text)
+            if (program.root == null) {
+                uiNote = "Model output had no valid root. Errors: ${program.errors.joinToString("; ")}"
+                status = uiNote; return@launch
+            }
+            val title = prompt.replace(Regex("\\s+"), " ").take(40)
+            if (modify && activeWorkspace != null) {
+                activeWorkspace!!.source = text
+                activeWorkspace!!.updatedAt = System.currentTimeMillis()
+            } else {
+                val ws = Workspace(title = title, source = text)
+                workspaces.add(0, ws); activeWorkspace = ws
+            }
+            workspaceSource = text
+            persistWorkspaces()
+            uiNote = "Workspace saved · ${program.assignments.size} components" +
+                if (program.errors.isEmpty()) " · valid"
+                else " · notes: ${program.errors.joinToString("; ")}"
+            status = uiNote
+        }
+    }
+    fun exportActiveA2Ui() {
+        val ws = activeWorkspace ?: run { uiNote = "No workspace to export."; return }
+        uiExport = A2UiAdapter.export(ws)
+        uiNote = "A2UI export below (createSurface + updateComponents, flat IDs)."
+    }
+    /** Permission-controlled action dispatcher. Generated UI can only
+     *  request allowlisted actions; sensitive ones need user confirmation
+     *  (pendingUiAction surfaced in UI status + confirm via confirmUiAction). */
+    fun dispatchUiAction(action: String, onNavigate: (String) -> Unit) {
+        val kind = action.substringBefore(":")
+        val arg = action.substringAfter(":", "")
+        when (kind) {
+            "toast" -> { uiNote = arg; status = arg }
+            "open_tab" -> onNavigate(arg)
+            "ask_agent" -> { pendingUiAction = action; uiNote = "Confirm agent request: $arg" }
+            "teach_skill" -> { pendingUiAction = action; uiNote = "Confirm skill build: $arg" }
+            else -> uiNote = "Blocked unregistered UI action: $kind"
+        }
+    }
+    fun confirmUiAction(onNavigate: (String) -> Unit) {
+        val action = pendingUiAction ?: return
+        pendingUiAction = null
+        val arg = action.substringAfter(":", "")
+        when (action.substringBefore(":")) {
+            "teach_skill" -> { onNavigate("knowledge"); runSkillBuild(arg) }
+            "ask_agent" -> { onNavigate("chat"); uiNote = "Ask in chat: $arg" }
+        }
+    }
+    fun dismissUiAction() { pendingUiAction = null }
 
     fun cancelFineTune() {
         if (training) { NativeBridge.nativeTrainCancel(); trainNote = "Cancelling after current epoch…" }

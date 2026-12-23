@@ -24,7 +24,7 @@ import com.ecogreen.paw.PawViewModel
 import com.ecogreen.paw.core.*
 
 @Composable
-private fun PawField(value: String, onChange: (String) -> Unit, label: String,
+fun PawField(value: String, onChange: (String) -> Unit, label: String,
                      modifier: Modifier = Modifier, singleLine: Boolean = false,
                      password: Boolean = false) {
     OutlinedTextField(value, onChange, modifier, label = { Text(label, color = Mist) },

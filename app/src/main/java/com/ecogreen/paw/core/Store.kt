@@ -175,6 +175,15 @@ class Store(context: Context) {
         list.forEach { put(it.toJson()) }
     })
 
+    fun loadWorkspaces(): MutableList<Workspace> {
+        val arr = readList("workspaces.json"); val out = mutableListOf<Workspace>()
+        for (i in 0 until arr.length()) out += Workspace.fromJson(arr.getJSONObject(i))
+        return out
+    }
+    fun saveWorkspaces(list: List<Workspace>) = writeList("workspaces.json", JSONArray().apply {
+        list.forEach { put(it.toJson()) }
+    })
+
     fun loadBenchmarks(): MutableList<BenchResult> {
         val arr = readList("benchmarks.json"); val out = mutableListOf<BenchResult>()
         for (i in 0 until arr.length()) out += BenchResult.fromJson(arr.getJSONObject(i))

@@ -12,6 +12,9 @@ import com.ecogreen.paw.core.ChangeSets
 import com.ecogreen.paw.core.Forge
 import com.ecogreen.paw.core.Distill
 import com.ecogreen.paw.core.SkillBuilder
+import com.ecogreen.paw.core.OpenUiParser
+import com.ecogreen.paw.core.A2UiAdapter
+import com.ecogreen.paw.core.Workspace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -180,5 +183,27 @@ class CoreTest {
         assertTrue(skillOnly.contains("ownership"))
         assertTrue(!skillOnly.contains("unrelated"))
         Knowledge.clear()
+    }
+
+    @Test fun openUiParseValidateAndStreamingPrefix() {
+        val src = """
+            root = Stack([h, chart, btn])
+            h = Heading("Curing")
+            chart = BarChart("Strength", ["7", "28"], [2.1, 5.0])
+            btn = Button("Teach", "teach_skill:Master curing")
+        """.trimIndent()
+        val program = OpenUiParser.parse(src)
+        assertTrue(program.root != null)
+        assertTrue(program.errors.isEmpty())
+        // Streaming prefix: incomplete last line ignored, root still renders
+        val partial = OpenUiParser.parse("root = Stack([h])\nh = Heading(\"Hi")
+        assertTrue(partial.root != null)
+        // Allowlist: unregistered component flagged
+        val bad = OpenUiParser.parse("root = Evil([x])\nx = Heading(\"x\")")
+        assertTrue(bad.errors.any { it.contains("Unregistered") })
+        // A2UI export shape
+        val a2ui = A2UiAdapter.export(Workspace(title = "T", source = src))
+        assertTrue(a2ui.contains("createSurface"))
+        assertTrue(a2ui.contains("\"root\""))
     }
 }
