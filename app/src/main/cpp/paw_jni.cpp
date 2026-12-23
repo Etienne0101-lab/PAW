@@ -15,6 +15,8 @@
 #include <sys/auxv.h>
 #endif
 #include "llama.h"
+#include "ggml.h"
+#include "ggml-opt.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PAW", __VA_ARGS__)
 
@@ -336,6 +338,185 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeGenerate(
              "{\"ok\":true,\"cancelled\":%s,\"promptTokens\":%d,\"generatedTokens\":%d,"
              "\"ttftMs\":%.1f,\"totalMs\":%.1f,\"tokensPerSec\":%.2f,\"promptTokensPerSec\":%.2f}",
              cancelled ? "true" : "false", n_prompt, generated, ttft_ms, total_ms, tps, pp_tps);
+    return to_jstr(env, buf);
+}
+
+// ===== On-device fine-tuning (v1.5.0) =====
+// Real gradient training via llama.cpp's training API (llama_opt_init /
+// llama_opt_epoch, ggml AdamW, cross-entropy). Only F32 tensors are
+// trainable upstream: norm tensors are F32 even in quantized models, so
+// scope 0 works on any GGUF; wider scopes need an F32 base model.
+namespace {
+struct TrainFilter { int scope; int n_layer; int tensors = 0; int64_t params = 0; };
+std::atomic<int> g_train_done{0};
+std::atomic<int> g_train_total{0};
+std::atomic<bool> g_train_cancel{false};
+
+bool train_param_filter(const ggml_tensor* t, void* ud) {
+    auto* f = static_cast<TrainFilter*>(ud);
+    const std::string name = t->name;
+    bool take = false;
+    const bool is_norm = name.find("_norm") != std::string::npos;
+    if (f->scope == 0) {
+        take = is_norm;
+    } else if (f->scope >= 4) {
+        take = true;
+    } else {
+        const int k = f->scope == 1 ? 2 : f->scope == 2 ? 4 : 8;
+        if (is_norm || name == "output.weight" || name == "output.bias") take = true;
+        else if (name.rfind("blk.", 0) == 0) {
+            const int layer = atoi(name.c_str() + 4);
+            take = layer >= f->n_layer - k;
+        }
+    }
+    if (take) { f->tensors++; f->params += ggml_nelements(t); }
+    return take;
+}
+void train_progress(bool train, ggml_opt_context_t, ggml_opt_dataset_t,
+                    ggml_opt_result_t, int64_t idata, int64_t ndata, int64_t) {
+    if (train) { g_train_done.store((int)idata); g_train_total.store((int)ndata); }
+}
+}  // namespace
+
+JNIEXPORT void JNICALL
+Java_com_ecogreen_paw_core_NativeBridge_nativeTrainCancel(JNIEnv*, jobject) {
+    g_train_cancel.store(true);
+}
+JNIEXPORT jstring JNICALL
+Java_com_ecogreen_paw_core_NativeBridge_nativeTrainProgress(JNIEnv* env, jobject) {
+    char buf[128];
+    snprintf(buf, sizeof buf, "{\"done\":%d,\"total\":%d}",
+             g_train_done.load(), g_train_total.load());
+    return to_jstr(env, buf);
+}
+
+// Trains a separate model instance (inference model must be unloaded first
+// by the caller to bound RAM) and saves the fine-tuned GGUF to outPath.
+// scope: 0 norms, 1 last2, 2 last4, 3 last8, 4 all. Returns JSON report.
+JNIEXPORT jstring JNICALL
+Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
+        JNIEnv* env, jobject, jstring jmodel, jstring jtext, jstring jout,
+        jint nCtx, jint epochs, jfloat lr, jint scope, jint nThreads) {
+    std::lock_guard<std::mutex> lock(g_mu);
+    auto fail = [&](const std::string& e) {
+        return to_jstr(env, "{\"ok\":false,\"error\":\"" + json_escape(e) + "\"}");
+    };
+    if (!g_backend_ready) { llama_backend_init(); g_backend_ready = true; }
+    if (g_model) return fail("Unload the inference model first (training needs the RAM).");
+    const std::string model_path = jstr(env, jmodel);
+    const std::string text = jstr(env, jtext);
+    const std::string out_path = jstr(env, jout);
+    g_train_cancel.store(false);
+    g_train_done.store(0); g_train_total.store(0);
+    const auto t0 = std::chrono::steady_clock::now();
+
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    mp.use_mmap = false;  // training writes weights; mmap would be read-only
+    mp.use_mlock = false;
+    llama_model* model = llama_model_load_from_file(model_path.c_str(), mp);
+    if (!model) return fail("Could not load base model for training (OOM or bad GGUF).");
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t)nCtx;
+    cp.n_batch = (uint32_t)nCtx;
+    cp.n_ubatch = (uint32_t)std::min(nCtx, 64);
+    cp.n_threads = nThreads;
+    cp.n_threads_batch = nThreads;
+    cp.type_k = GGML_TYPE_F32;  // OUT_PROD backward needs F32 KV
+    cp.type_v = GGML_TYPE_F32;
+    llama_context* ctx = llama_init_from_model(model, cp);
+    if (!ctx) { llama_model_free(model); return fail("Training context creation failed (RAM)."); }
+
+    const llama_vocab* vocab = llama_model_get_vocab(model);
+    std::vector<llama_token> tokens(text.size() + 16);
+    int32_t n_tok = llama_tokenize(vocab, text.c_str(), (int32_t)text.size(),
+                                   tokens.data(), (int32_t)tokens.size(), true, true);
+    if (n_tok < 0) {
+        tokens.resize(-n_tok);
+        n_tok = llama_tokenize(vocab, text.c_str(), (int32_t)text.size(),
+                               tokens.data(), (int32_t)tokens.size(), true, true);
+    }
+    if (n_tok <= nCtx + 1) {
+        llama_free(ctx); llama_model_free(model);
+        return fail("Training text too short: need more than ctx+1 tokens.");
+    }
+    tokens.resize(n_tok);
+
+    const int64_t ne = nCtx;
+    const int64_t stride = std::max<int64_t>(1, ne / 2);
+    const int64_t ndata = (n_tok - ne - 1) / stride;
+    if (ndata < 2) {
+        llama_free(ctx); llama_model_free(model);
+        return fail("Not enough datapoints; add text or reduce ctx.");
+    }
+    ggml_opt_dataset_t dataset = ggml_opt_dataset_init(
+        GGML_TYPE_I32, GGML_TYPE_I32, ne, ne, ndata, 1);
+    llama_token* data = (llama_token*)ggml_opt_dataset_data(dataset)->data;
+    llama_token* labels = (llama_token*)ggml_opt_dataset_labels(dataset)->data;
+    for (int64_t i = 0; i < ndata; ++i) {
+        memcpy(data + i * ne, tokens.data() + i * stride, ne * sizeof(llama_token));
+        memcpy(labels + i * ne, tokens.data() + i * stride + 1, ne * sizeof(llama_token));
+    }
+
+    TrainFilter filter{scope, llama_model_n_layer(model), 0, 0};
+    ggml_opt_optimizer_params opt_pars = ggml_opt_get_default_optimizer_params(nullptr);
+    opt_pars.adamw.alpha = lr;
+    llama_opt_params lopt{};
+    lopt.n_ctx_train = (uint32_t)nCtx;
+    lopt.param_filter = train_param_filter;
+    lopt.param_filter_ud = &filter;
+    lopt.get_opt_pars = ggml_opt_get_constant_optimizer_params;
+    lopt.get_opt_pars_ud = &opt_pars;
+    llama_opt_init(ctx, model, lopt);
+    if (filter.tensors == 0) {
+        ggml_opt_dataset_free(dataset); llama_free(ctx); llama_model_free(model);
+        return fail("No trainable F32 tensors in scope. Wider scopes need an F32 base model.");
+    }
+
+    const int64_t idata_split = std::max<int64_t>(1, (int64_t)(ndata * 0.95));
+    ggml_opt_result_t res_train = ggml_opt_result_init();
+    ggml_opt_result_t res_eval = ggml_opt_result_init();
+    std::string epoch_json;
+    int epochs_done = 0;
+    for (int epoch = 0; epoch < epochs; ++epoch) {
+        if (g_train_cancel.load()) break;
+        llama_opt_epoch(ctx, dataset, res_train, res_eval, idata_split,
+                        train_progress, nullptr);
+        double loss = 0, acc = 0;
+        ggml_opt_result_loss(res_train, &loss, nullptr);
+        ggml_opt_result_accuracy(res_train, &acc, nullptr);
+        double vloss = 0;
+        ggml_opt_result_loss(res_eval, &vloss, nullptr);
+        char buf[256];
+        snprintf(buf, sizeof buf,
+                 "%s{\"epoch\":%d,\"loss\":%.4f,\"acc\":%.4f,\"valLoss\":%.4f}",
+                 epoch ? "," : "", epoch + 1, loss, acc, vloss);
+        epoch_json += buf;
+        ggml_opt_result_reset(res_train);
+        ggml_opt_result_reset(res_eval);
+        epochs_done++;
+        LOGI("train epoch %d loss=%.4f acc=%.4f", epoch + 1, loss, acc);
+    }
+    ggml_opt_result_free(res_train);
+    ggml_opt_result_free(res_eval);
+    ggml_opt_dataset_free(dataset);
+
+    bool saved = false;
+    if (epochs_done > 0) saved = llama_model_save_to_file(model, out_path.c_str());
+    llama_free(ctx);
+    llama_model_free(model);
+    const double secs = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - t0).count();
+    char buf[1024];
+    snprintf(buf, sizeof buf,
+             "{\"ok\":%s,\"saved\":%s,\"cancelled\":%s,\"tokens\":%d,\"datapoints\":%lld,"
+             "\"trainableTensors\":%d,\"trainableParams\":%lld,\"epochsDone\":%d,"
+             "\"seconds\":%.1f,\"epochs\":[%s]}",
+             saved ? "true" : "false", saved ? "true" : "false",
+             g_train_cancel.load() ? "true" : "false", n_tok, (long long)ndata,
+             filter.tensors, (long long)filter.params, epochs_done, secs,
+             epoch_json.c_str());
     return to_jstr(env, buf);
 }
 

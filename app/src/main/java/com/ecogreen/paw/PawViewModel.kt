@@ -722,6 +722,87 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     }
     val hasRollback get() = configSnapshot != null
 
+    // On-device fine-tuning (v1.5.0)
+    var training by mutableStateOf(false); private set
+    var trainNote by mutableStateOf(""); private set
+    var trainProgress by mutableStateOf(""); private set
+
+    fun trainCorpus(source: String, pasted: String): String = when (source) {
+        "kb" -> Knowledge.allText()
+        "chats" -> conversations.joinToString("\n\n") { c ->
+            c.messages.joinToString("\n") { m -> "${m.role}: ${m.content}" }
+        }.take(400_000)
+        else -> pasted
+    }
+
+    fun runFineTune(base: InstalledModel, source: String, pasted: String,
+                    scope: Int, epochs: Int, lr: Float, nCtx: Int) {
+        if (training || streaming) { status = "Generation/training already running."; return }
+        val corpus = trainCorpus(source, pasted)
+        if (corpus.length < 2000) {
+            status = "Training corpus too small (${corpus.length} chars). " +
+                "Distill more into the KB first, or paste more text."
+            return
+        }
+        if (scope > 0 && !base.file.name.contains("F32", ignoreCase = true)) {
+            status = "Scope beyond norms needs an F32 base (only F32 tensors train). " +
+                "Download SmolLM2-360M F32 from Models, or use Norms-only on this model."
+            return
+        }
+        training = true
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+            .format(java.util.Date())
+        val out = java.io.File(store.modelsDir,
+            base.name + "-ft-" + listOf("norms","last2","last4","last8","full")[scope] +
+            "-" + stamp + ".gguf")
+        trainNote = "Training ${base.name} on ${corpus.length} chars ($source), " +
+            "scope=${listOf("norms","last2","last4","last8","full")[scope]}, ctx=$nCtx, epochs=$epochs, lr=$lr. " +
+            "Inference model unloaded to free RAM."
+        viewModelScope.launch {
+            unloadModel()
+            val progressJob = launch {
+                while (training) {
+                    trainProgress = runCatching {
+                        val o = org.json.JSONObject(NativeBridge.nativeTrainProgress())
+                        val done = o.optInt("done"); val total = o.optInt("total")
+                        if (total > 0) "step $done/$total this epoch" else "starting…"
+                    }.getOrDefault("")
+                    kotlinx.coroutines.delay(1000)
+                }
+            }
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    NativeBridge.nativeTrain(base.file.absolutePath, corpus,
+                        out.absolutePath, nCtx, epochs, lr, scope, config.threads)
+                }.getOrElse { "{\"ok\":false,\"error\":\"${it.message}\"}" }
+            }
+            training = false
+            progressJob.cancel()
+            val o = runCatching { org.json.JSONObject(result) }.getOrNull()
+            if (o?.optBoolean("ok") == true) {
+                installed.clear(); installed.addAll(store.installedModels())
+                val epochsArr = o.optJSONArray("epochs")
+                val curve = (0 until (epochsArr?.length() ?: 0)).joinToString(" · ") { i ->
+                    val e = epochsArr!!.optJSONObject(i)
+                    "e${e.optInt("epoch")} loss ${"%.3f".format(e.optDouble("loss"))} " +
+                    "acc ${"%.1f".format(e.optDouble("acc") * 100)}% val ${"%.3f".format(e.optDouble("valLoss"))}"
+                }
+                trainNote = "Fine-tune saved: ${out.name} · ${o.optInt("trainableTensors")} tensors / " +
+                    "${o.optLong("trainableParams") / 1_000_000}M params · ${o.optInt("tokens")} tokens · " +
+                    "${o.optInt("datapoints")} datapoints · ${"%.0f".format(o.optDouble("seconds"))}s\n$curve\n" +
+                    "Load it from Models and compare against the base (same prompt, ABBA)."
+                saveToKb("Fine-tune run ${out.name}", trainNote, "On-device training", quiet = true)
+            } else {
+                trainNote = "Fine-tune failed: ${o?.optString("error") ?: result}"
+            }
+            status = trainNote.lineSequence().first()
+            PawLog.add(trainNote)
+        }
+    }
+    fun cancelFineTune() {
+        if (training) { NativeBridge.nativeTrainCancel(); trainNote = "Cancelling after current epoch…" }
+    }
+
     fun runBenchmarkUi() {
         if (!engine.isLoaded) { status = "Load a model before benchmarking."; return }
         busy = true; status = "Benchmarking (measured, greedy, 160 tokens)…"

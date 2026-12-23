@@ -60,6 +60,9 @@ object Knowledge {
     }
 
     fun remove(name: String) { chunks.removeAll { it.doc == name } }
+    /** Full KB text for use as a fine-tuning corpus. */
+    fun allText(limitChars: Int = 400_000): String =
+        chunks.joinToString("\n\n") { it.text }.take(limitChars)
     fun clear() = chunks.clear()
 
     data class Hit(val chunk: DocChunk, val score: Float)

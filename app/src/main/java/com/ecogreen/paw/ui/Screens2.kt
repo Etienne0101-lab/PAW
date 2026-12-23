@@ -300,6 +300,76 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
                 }
             }
         }
+
+        item {
+            var baseIdx by remember { mutableStateOf(0) }
+            var source by remember { mutableStateOf("kb") }
+            var scope by remember { mutableStateOf(0) }
+            var epochs by remember { mutableStateOf(2f) }
+            var pasted by remember { mutableStateOf("") }
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("On-device fine-tuning", color = Snow, fontWeight = FontWeight.Bold)
+                Text("Real gradient training (llama.cpp training API, AdamW, cross-entropy) on this phone. " +
+                    "Only F32 tensors train: Norms-only works on any model; last-layers/full need the " +
+                    "SmolLM2-360M F32 base from Models. Output is a new GGUF in Models — compare it " +
+                    "against the base before trusting it. Training unloads the chat model and can take " +
+                    "minutes; keep the phone plugged in and cool.",
+                    color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+                if (vm.installed.isEmpty()) {
+                    Text("Install a model first (Models tab).", color = Amber, fontSize = 12.sp)
+                } else {
+                    Text("Base model", color = Snow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        vm.installed.forEachIndexed { i, m ->
+                            FilterChip(selected = baseIdx == i, onClick = { baseIdx = i },
+                                label = { Text(m.name.take(34), fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Teal,
+                                    selectedLabelColor = Ink, containerColor = Panel2, labelColor = Mist))
+                        }
+                    }
+                    Text("Corpus", color = Snow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("kb" to "Knowledge base", "chats" to "Chat history", "paste" to "Paste text")
+                            .forEach { (id, label) ->
+                                FilterChip(selected = source == id, onClick = { source = id },
+                                    label = { Text(label, fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Teal,
+                                        selectedLabelColor = Ink, containerColor = Panel2, labelColor = Mist))
+                            }
+                    }
+                    if (source == "paste") PawField(pasted, { pasted = it },
+                        "Paste training text (2,000+ chars)", Modifier.fillMaxWidth())
+                    Text("Trainable scope", color = Snow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Norms only", "Last 2 layers", "Last 4 layers", "Last 8 layers", "Full model")
+                            .forEachIndexed { i, label ->
+                                FilterChip(selected = scope == i, onClick = { scope = i },
+                                    label = { Text(label, fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Teal,
+                                        selectedLabelColor = Ink, containerColor = Panel2, labelColor = Mist))
+                            }
+                    }
+                    Text("Epochs: ${epochs.toInt()}", color = Mist, fontSize = 12.sp)
+                    Slider(epochs, { epochs = it }, valueRange = 1f..6f, steps = 4,
+                        colors = SliderDefaults.colors(thumbColor = Teal, activeTrackColor = Teal))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PawButton(if (vm.training) "Training…" else "Start fine-tune",
+                            Modifier.weight(1f), enabled = !vm.training) {
+                            val base = vm.installed.getOrNull(baseIdx) ?: vm.installed.first()
+                            val lr = when (scope) { 0 -> 1e-3f; 4 -> 1e-5f; else -> 5e-5f }
+                            vm.runFineTune(base, source, pasted, scope, epochs.toInt(), lr, 256)
+                        }
+                        if (vm.training) GhostButton("Cancel", Modifier.weight(1f)) { vm.cancelFineTune() }
+                    }
+                    if (vm.training && vm.trainProgress.isNotBlank())
+                        Text(vm.trainProgress, color = Teal, fontSize = 12.sp)
+                    if (vm.trainNote.isNotBlank())
+                        Text(vm.trainNote, color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+            }
+        }
         if (vm.pendingKb.isNotEmpty()) {
             item { Text("Teacher entries awaiting review", color = Snow, fontWeight = FontWeight.Bold) }
             items(vm.pendingKb.toList()) { entry ->

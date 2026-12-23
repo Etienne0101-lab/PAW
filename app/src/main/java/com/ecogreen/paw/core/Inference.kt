@@ -29,6 +29,10 @@ object NativeBridge {
     external fun nativeApplyChatTemplate(roles: Array<String>, contents: Array<String>): String
     external fun nativeGenerate(prompt: String, maxTokens: Int, temperature: Float,
                                 topP: Float, topK: Int, seed: Long, sink: TokenSink): String
+    external fun nativeTrain(modelPath: String, text: String, outPath: String,
+                             nCtx: Int, epochs: Int, lr: Float, scope: Int, nThreads: Int): String
+    external fun nativeTrainCancel()
+    external fun nativeTrainProgress(): String
 
     fun initInfo(): String = if (available) runCatching { nativeInit() }.getOrElse { "native error: ${it.message}" }
         else "Native library unavailable: $loadError"
