@@ -15,6 +15,9 @@ import com.ecogreen.paw.core.SkillBuilder
 import com.ecogreen.paw.core.OpenUiParser
 import com.ecogreen.paw.core.A2UiAdapter
 import com.ecogreen.paw.core.Workspace
+import com.ecogreen.paw.core.Grammar
+import com.ecogreen.paw.core.Mesh
+import com.ecogreen.paw.core.SelfConsistency
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -205,5 +208,23 @@ class CoreTest {
         val a2ui = A2UiAdapter.export(Workspace(title = "T", source = src))
         assertTrue(a2ui.contains("createSurface"))
         assertTrue(a2ui.contains("\"root\""))
+    }
+
+    @Test fun grammarAndMeshAndConsistency() {
+        val g = Grammar.openUi()
+        assertTrue(g.contains("root ::="))
+        assertTrue(g.contains("\"BarChart\""))
+        assertTrue(Grammar.json().contains("object"))
+        assertTrue(Grammar.toolCall(listOf("calculator")).contains("calculator"))
+        val bundle = Mesh.exportBundle("test", emptyList(),
+            listOf(Workspace(title = "W", source = "root = Stack([h])\nh = Heading(\"x\")")))
+        assertTrue(bundle.contains("paw-mesh-bundle"))
+        val ws = mutableListOf<Workspace>()
+        val stats = Mesh.importBundle(bundle, mutableListOf(), ws)
+        assertTrue(stats.workspacesAdded == 1)
+        val (pick, agreement) = SelfConsistency.pickMajority(
+            listOf("moisture is 12 percent", "moisture about 12 percent", "unrelated answer"))
+        assertTrue(pick.contains("moisture"))
+        assertTrue(agreement > 0.0)
     }
 }

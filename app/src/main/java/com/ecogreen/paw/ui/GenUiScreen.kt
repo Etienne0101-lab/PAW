@@ -105,6 +105,7 @@ fun StudioScreen(vm: PawViewModel, onNavigate: (String) -> Unit) {
                 GhostButton(if (showSource) "Hide source" else "Edit OpenUI source",
                     Modifier.weight(1f)) { showSource = !showSource }
                 GhostButton("Export A2UI", Modifier.weight(1f)) { vm.exportActiveA2Ui() }
+                GhostButton("Mesh bundle", Modifier.weight(1f)) { vm.exportMeshBundle() }
                 vm.activeWorkspace?.let { ws ->
                     IconButton(onClick = { vm.deleteWorkspace(ws) }) {
                         Icon(Icons.Default.DeleteOutline, "Delete workspace", tint = Rose)
@@ -124,6 +125,23 @@ fun StudioScreen(vm: PawViewModel, onNavigate: (String) -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 PawButton("Apply source", Modifier.fillMaxWidth()) {
                     vm.applyWorkspaceSource(sourceDraft)
+                }
+            }
+            val childNames = vm.rootChildNames()
+            if (childNames.size > 1) {
+                Spacer(Modifier.height(8.dp))
+                Text("Arrange root components", color = Snow, fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp)
+                childNames.forEachIndexed { i, name ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, color = Mist, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { vm.moveRootChild(i, -1) }) {
+                            Text("Up", color = Teal, fontSize = 11.sp) }
+                        TextButton(onClick = { vm.moveRootChild(i, 1) }) {
+                            Text("Down", color = Teal, fontSize = 11.sp) }
+                        TextButton(onClick = { vm.removeRootChild(i) }) {
+                            Text("Remove", color = Rose, fontSize = 11.sp) }
+                    }
                 }
             }
             if (vm.uiExport.isNotBlank()) {

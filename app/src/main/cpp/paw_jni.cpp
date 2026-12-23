@@ -221,7 +221,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeApplyChatTemplate(
 JNIEXPORT jstring JNICALL
 Java_com_ecogreen_paw_core_NativeBridge_nativeGenerate(
         JNIEnv* env, jobject, jstring jprompt, jint maxTokens, jfloat temperature,
-        jfloat topP, jint topK, jlong seed, jobject sink) {
+        jfloat topP, jint topK, jlong seed, jstring jgrammar, jobject sink) {
     std::lock_guard<std::mutex> lock(g_mu);
     auto fail = [&](const std::string& e) {
         return to_jstr(env, "{\"ok\":false,\"error\":\"" + json_escape(e) + "\"}");
@@ -275,6 +275,17 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeGenerate(
     auto t_first = std::chrono::steady_clock::now();
 
     llama_sampler* smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    // Grammar-guided decoding: GBNF sampler masks logits to grammar-valid
+    // tokens only (OpenUI Lang / JSON / tool calls). Empty = unconstrained.
+    const std::string grammar = jgrammar ? jstr(env, jgrammar) : "";
+    if (!grammar.empty()) {
+        llama_sampler* grmr = llama_sampler_init_grammar(vocab, grammar.c_str(), "root");
+        if (!grmr) {
+            llama_sampler_free(smpl); llama_batch_free(batch);
+            return fail("Grammar failed to parse (GBNF). Generation not started.");
+        }
+        llama_sampler_chain_add(smpl, grmr);
+    }
     if (temperature <= 0.01f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {

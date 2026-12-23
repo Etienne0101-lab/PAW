@@ -121,8 +121,9 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
 
     /** On-device only generation — never routed to a frontier/cloud leg.
      *  Used for skill self-quiz answering so mastery measures the edge model. */
-    suspend fun generateLocal(messages: List<ChatMessage>, cfg: GenConfig): Pair<String, GenStats> =
-        engine.generateBlocking(messages, cfg) {}
+    suspend fun generateLocal(messages: List<ChatMessage>, cfg: GenConfig,
+                              grammar: String = ""): Pair<String, GenStats> =
+        engine.generateBlocking(messages, cfg, grammar) {}
 
     fun sovereignLegs() = Sovereign.legs(config, { store.providerKey(it) }, usageToday)
     fun saveProviderKey(id: String, key: String) {
@@ -976,9 +977,19 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 "Instruction: $prompt\nCurrent:\n$workspaceSource"
             else "Create a workspace for: $prompt"
             val sb = StringBuilder()
-            val (text, stats) = generate(listOf(
+            val msgs = listOf(
                 ChatMessage("system", OpenUiParser.systemPrompt()),
-                ChatMessage("user", userText)), config) { piece ->
+                ChatMessage("user", userText))
+            val useGrammar = modelLoaded && config.routeMode == "local"
+            if (useGrammar) uiNote = "Generating with GBNF grammar constraint (invalid OpenUI is unsamplable)…"
+            val (text, stats) = if (useGrammar) {
+                val r = engine.generateBlocking(msgs, config, Grammar.openUi()) { piece ->
+                    sb.append(piece)
+                    val partial = OpenUiParser.parse(sb.toString())
+                    if (partial.root != null) workspaceSource = sb.toString()
+                }
+                r
+            } else generate(msgs, config) { piece ->
                 sb.append(piece)
                 // Progressive rendering: parse the valid prefix as it streams.
                 val partial = OpenUiParser.parse(sb.toString())
@@ -1038,6 +1049,58 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         }
     }
     fun dismissUiAction() { pendingUiAction = null }
+
+    // PAW Mesh bundle exchange (v1.8.0)
+    fun exportMeshBundle() {
+        uiExport = Mesh.exportBundle("PAW edge node", skills.toList(), workspaces.toList())
+        uiNote = "Mesh bundle exported below: KB + skills + workspaces, hash-deduped on import. " +
+            "Share it to another PAW/companion node to converge knowledge."
+    }
+    fun importMeshBundle(json: String) {
+        runCatching {
+            val stats = Mesh.importBundle(json, skills, workspaces)
+            persistSkills(); persistWorkspaces()
+            uiNote = "Mesh import: +${stats.kbAdded} KB docs (${stats.kbSkipped} duplicates skipped), " +
+                "+${stats.skillsAdded} skills, +${stats.workspacesAdded} workspaces."
+        }.onFailure { uiNote = "Mesh import failed: ${it.message}" }
+        status = uiNote
+    }
+    /** Reorder/remove root children (direct manipulation without drag). */
+    fun moveRootChild(index: Int, delta: Int) {
+        val program = OpenUiParser.parse(workspaceSource)
+        val root = program.resolve(program.root ?: return) as? UiValue.Call ?: return
+        val children = ((root.args.firstOrNull()?.let { program.resolve(it) })
+            as? UiValue.Arr)?.v?.toMutableList() ?: return
+        val target = index + delta
+        if (index !in children.indices || target !in children.indices) return
+        val item = children.removeAt(index); children.add(target, item)
+        rewriteRoot(children)
+    }
+    fun removeRootChild(index: Int) {
+        val program = OpenUiParser.parse(workspaceSource)
+        val root = program.resolve(program.root ?: return) as? UiValue.Call ?: return
+        val children = ((root.args.firstOrNull()?.let { program.resolve(it) })
+            as? UiValue.Arr)?.v?.toMutableList() ?: return
+        if (index !in children.indices) return
+        children.removeAt(index); rewriteRoot(children)
+    }
+    private fun rewriteRoot(children: List<UiValue>) {
+        val names = children.mapNotNull { (it as? UiValue.Ref)?.name }
+        if (names.size != children.size) { uiNote = "Reorder needs named root children."; return }
+        val lines = workspaceSource.lines().toMutableList()
+        val rootIdx = lines.indexOfFirst { it.trimStart().startsWith("root =") }
+        if (rootIdx < 0) return
+        lines[rootIdx] = "root = Stack([${names.joinToString(", ")}])"
+        applyWorkspaceSource(lines.joinToString("\n"))
+    }
+    fun rootChildNames(): List<String> {
+        val program = OpenUiParser.parse(workspaceSource)
+        val root = program.resolve(program.root ?: return emptyList()) as? UiValue.Call
+            ?: return emptyList()
+        val children = (root.args.firstOrNull()?.let { program.resolve(it) }
+            as? UiValue.Arr)?.v ?: return emptyList()
+        return children.map { (it as? UiValue.Ref)?.name ?: "inline" }
+    }
 
     fun cancelFineTune() {
         if (training) { NativeBridge.nativeTrainCancel(); trainNote = "Cancelling after current epoch…" }

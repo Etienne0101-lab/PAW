@@ -28,7 +28,8 @@ object NativeBridge {
     external fun nativeIsLoaded(): Boolean
     external fun nativeApplyChatTemplate(roles: Array<String>, contents: Array<String>): String
     external fun nativeGenerate(prompt: String, maxTokens: Int, temperature: Float,
-                                topP: Float, topK: Int, seed: Long, sink: TokenSink): String
+                                topP: Float, topK: Int, seed: Long, grammar: String,
+                                sink: TokenSink): String
     external fun nativeTrain(modelPath: String, text: String, outPath: String,
                              nCtx: Int, epochs: Int, lr: Float, scope: Int, nThreads: Int): String
     external fun nativeTrainCancel()
@@ -113,7 +114,7 @@ class InferenceEngine {
         }
     }
 
-    fun generate(messages: List<ChatMessage>, cfg: GenConfig): Flow<GenEvent> = flow {
+    fun generate(messages: List<ChatMessage>, cfg: GenConfig, grammar: String = ""): Flow<GenEvent> = flow {
         if (!busy.compareAndSet(false, true)) {
             emit(GenEvent.Done(GenStats(false, "Inference already running — PAW schedules sequentially on 8 GB."), ""))
             return@flow
@@ -130,7 +131,7 @@ class InferenceEngine {
             val worker = Thread {
                 statsJson = runCatching {
                     NativeBridge.nativeGenerate(prompt, cfg.maxTokens, cfg.temperature, cfg.topP,
-                        cfg.topK, System.nanoTime(), TokenSink { piece -> queue.put(piece) })
+                        cfg.topK, System.nanoTime(), grammar, TokenSink { piece -> queue.put(piece) })
                 }.getOrElse { JSONObject().put("ok", false).put("error", it.message).toString() }
                 queue.put("\u0000DONE")
             }
@@ -149,9 +150,10 @@ class InferenceEngine {
 
     /** Blocking generation for agents / API server / benchmarks. */
     suspend fun generateBlocking(messages: List<ChatMessage>, cfg: GenConfig,
+                                 grammar: String = "",
                                  onPiece: (String) -> Unit = {}): Pair<String, GenStats> {
         var full = ""; var stats = GenStats(false, "no result")
-        generate(messages, cfg).collect { ev ->
+        generate(messages, cfg, grammar).collect { ev ->
             when (ev) {
                 is GenEvent.Piece -> onPiece(ev.text)
                 is GenEvent.Done -> { full = ev.fullText; stats = ev.stats }
