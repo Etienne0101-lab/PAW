@@ -27,6 +27,7 @@ streaming generation, measured tokens/sec + TTFT on every response.
 | Hardware | Measured CPU topology (tiers by frequency), profiles, threads/context/batch, memory budget |
 | Knowledge | Local RAG (chunk + hashing-vector retrieval), document import, approved memories |
 | Developer | OpenAI-compatible localhost API, optional cloud provider, offline mode, Termux bridge, logs |
+| AEI (in Forge/Agents/Models) | APEX Engineering Intelligence: Qwen2.5-Coder-3B primary (Built with Qwen, non-commercial), 11 engineering specialists, purple-team scan, AEI seed-corpus training via TrainLab — see docs/AEI.md |
 
 ## Architecture
 

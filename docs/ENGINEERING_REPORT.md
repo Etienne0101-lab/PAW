@@ -95,3 +95,14 @@ performance envelope.
 4. bitnet.cpp as second backend behind the same interface (ternary models).
 5. Neural embedder (small GGUF embedding model) to upgrade RAG.
 6. PDF text extraction; whisper.cpp voice; multimodal when a small VLM fits.
+
+## v1.13.0 — AEI integration (2026-12-24)
+APEX Engineering Intelligence integrated on the existing foundation: catalog
+adds Qwen2.5-Coder-3B-Instruct Q4_K_M (AEI primary, Qwen Research License,
+Built with Qwen) and Coder-1.5B fast lane; the Qwen2.5-3B catalog license
+label corrected from Apache-2.0 to Qwen Research. 11 AEI specialists join
+Agent presets and merge into existing installs. core/Aei.kt ports the AEI
+purple-team scanner, DevOps generators, engineering loop and a 16-pair seed
+SFT dataset; TrainLab gains the "AEI seed + KB" corpus and Forge gains an
+AEI card (purple-scan open file, norms-train the primary). Wider SFT still
+needs an F32 base; full specialization is external QLoRA imported as GGUF.

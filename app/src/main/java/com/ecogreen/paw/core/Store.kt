@@ -151,6 +151,9 @@ class Store(context: Context) {
         if (arr.length() == 0) return Agent.presets().toMutableList()
         val out = mutableListOf<Agent>()
         for (i in 0 until arr.length()) out += Agent.fromJson(arr.getJSONObject(i))
+        // Merge in new presets (e.g. AEI specialists) for existing installs.
+        val have = out.map { it.id }.toSet()
+        out += Agent.presets().filter { it.id !in have }
         return out
     }
     fun saveAgents(list: List<Agent>) =

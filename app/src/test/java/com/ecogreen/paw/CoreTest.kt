@@ -19,6 +19,8 @@ import com.ecogreen.paw.core.Grammar
 import com.ecogreen.paw.core.Mesh
 import com.ecogreen.paw.core.SelfConsistency
 import com.ecogreen.paw.core.TrainLab
+import com.ecogreen.paw.core.Aei
+import com.ecogreen.paw.core.Agent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -251,5 +253,34 @@ class CoreTest {
         val pairs = TrainLab.parseQa("Q: What is hurd?\nA: The woody core of hemp stalk, used in hempcrete.")
         assertTrue(pairs.size == 1)
         assertTrue(TrainLab.sftFormat(pairs).contains("<|im_start|>assistant"))
+    }
+
+    @Test fun aeiSpecialistsAndCatalog() {
+        assertEquals(11, Aei.agents().size)
+        assertTrue(Aei.agents().all { it.id.startsWith("aei-") })
+        assertTrue(Agent.presets().any { it.id == "aei-purple-team" })
+        val primary = Catalog.models.first { it.id == Aei.PRIMARY_MODEL_ID }
+        assertTrue(primary.license.contains("non-commercial"))
+        assertTrue(primary.url.contains("Qwen2.5-Coder-3B"))
+        assertTrue(Catalog.models.any { it.id == Aei.FAST_MODEL_ID })
+        // No catalog entry may claim Apache-2.0 for a Qwen 3B checkpoint.
+        assertTrue(Catalog.models.filter { it.name.contains("Qwen") && it.params == "3B" }
+            .none { it.license == "Apache-2.0" })
+    }
+
+    @Test fun aeiPurpleScanAndDataset() {
+        val bad = "const apiKey = 'abcdefghijklmnop1234';\n" +
+            "res.setHeader('Access-Control-Allow-Origin','*');"
+        val findings = Aei.scanText(bad)
+        assertTrue(findings.any { it.rule == "hardcoded-secret" && it.cls == "confirmed" })
+        assertTrue(findings.any { it.rule == "cors-wildcard" })
+        assertTrue(Aei.scanText("const x = 1 + 2;").isEmpty())
+        assertTrue(Aei.scanReport("x.js", "const x = 1;").contains("PASS"))
+        assertTrue(Aei.SEED_PAIRS.size >= 16)
+        assertTrue(Aei.trainingCorpus().length >= 2000)
+        assertTrue(Aei.trainingCorpus().contains("<|im_start|>assistant"))
+        assertTrue(Aei.dockerfile().contains("USER node"))
+        assertTrue(Aei.compose().contains("cap_drop"))
+        assertEquals(11, Aei.LOOP.size)
     }
 }

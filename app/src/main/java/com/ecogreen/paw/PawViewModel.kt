@@ -784,6 +784,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         "kb" -> Knowledge.allText()
         "skill" -> skills.firstOrNull()?.let { Knowledge.textForDocs(it.docs) } ?: ""
         "synthetic" -> syntheticDataset
+        "aei" -> Aei.trainingCorpus() + "\n" + Knowledge.allText().take(200_000)
         "chats" -> conversations.joinToString("\n\n") { c ->
             c.messages.joinToString("\n") { m -> "${m.role}: ${m.content}" }
         }.take(400_000)

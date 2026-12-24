@@ -375,7 +375,7 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
                     }
                     Text("Corpus", color = Snow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("kb" to "Knowledge base", "skill" to "Latest skill", "synthetic" to "Synthetic SFT", "chats" to "Chat history", "paste" to "Paste text")
+                        listOf("aei" to "AEI seed + KB", "kb" to "Knowledge base", "skill" to "Latest skill", "synthetic" to "Synthetic SFT", "chats" to "Chat history", "paste" to "Paste text")
                             .forEach { (id, label) ->
                                 FilterChip(selected = source == id, onClick = { source = id },
                                     label = { Text(label, fontSize = 11.sp) },

@@ -19,6 +19,7 @@ import com.ecogreen.paw.PawViewModel
 import com.ecogreen.paw.core.ChangeKind
 import com.ecogreen.paw.core.Forge
 import com.ecogreen.paw.core.ForgeModes
+import com.ecogreen.paw.core.Aei
 
 @Composable
 fun ForgeScreen(vm: PawViewModel) {
@@ -39,6 +40,7 @@ fun ForgeScreen(vm: PawViewModel) {
             vm.writeExport(uri, bytes, (vm.forgeProject?.name ?: "project") + ".zip")
     }
     var teamSpec by remember { mutableStateOf("") }
+    var aeiReport by remember { mutableStateOf("") }
 
     LazyColumn(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -88,6 +90,35 @@ fun ForgeScreen(vm: PawViewModel) {
                 }
                 if (vm.devTeamNote.isNotBlank())
                     Text(vm.devTeamNote, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+        }
+        item {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("APEX Engineering Intelligence", color = Snow, fontWeight = FontWeight.Bold)
+                Text("AEI specialists are in Agents (Architect → Purple-Team). Primary model: " +
+                    "Qwen2.5-Coder-3B-Instruct Q4_K_M in Models. " + Aei.trainingGuidance(),
+                    color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GhostButton("Purple-scan open file", Modifier.weight(1f)) {
+                        aeiReport = if (vm.forgeOpenContent.isBlank())
+                            "Open a Forge file first, then scan it."
+                        else Aei.scanReport(vm.forgeOpenPath, vm.forgeOpenContent)
+                    }
+                    GhostButton("Train AEI (norms)", Modifier.weight(1f)) {
+                        val base = vm.installed.firstOrNull {
+                            it.file.name.contains("coder-3b", ignoreCase = true) }
+                            ?: vm.installed.firstOrNull()
+                        if (base == null) aeiReport =
+                            "Download Qwen2.5-Coder-3B (AEI primary) from Models first."
+                        else {
+                            aeiReport = "Norms-training ${base.name} on the AEI seed corpus + KB. " +
+                                "Watch progress in Developer → Training; result lands in Models."
+                            vm.runFineTune(base, "aei", "", 0, 2, 1e-3f, 256)
+                        }
+                    }
+                }
+                if (aeiReport.isNotBlank())
+                    Text(aeiReport, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
             }
         }
         if (vm.forgeProject != null) {
