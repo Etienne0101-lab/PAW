@@ -199,6 +199,68 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     override suspend fun runBenchmark(): BenchResult = benchmarkInternal()
 
     fun statusHint(msg: String) { status = msg }
+
+    // AEI autonomous edge improvement (v1.14.0): user-armed, user-gated.
+    var aeiAutoReport by mutableStateOf(store.aeiAutoState.optString("lastReport")); private set
+    var aeiPendingCandidate by mutableStateOf(store.aeiAutoState.optString("pendingCandidate")); private set
+    fun refreshAeiAuto() {
+        aeiAutoReport = store.aeiAutoState.optString("lastReport")
+        aeiPendingCandidate = store.aeiAutoState.optString("pendingCandidate")
+        installed.clear(); installed.addAll(runCatching { store.installedModels() }.getOrDefault(emptyList()))
+    }
+    fun setAeiAutoEnabled(on: Boolean) {
+        updateConfig { it.aeiAutoEnabled = on }
+        if (on) {
+            AeiAutoScheduler.schedule(appContext, config.aeiAutoRequireCharging)
+            status = "AEI auto-improve armed: gated check every 15 min. " + AeiAutoImprove.guidance()
+        } else {
+            AeiAutoScheduler.cancel(appContext)
+            status = "AEI auto-improve disarmed. Pending candidate (if any) still needs your decision."
+        }
+        store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(),
+            if (on) "armed" else "disarmed", "by user in Forge"))
+    }
+    fun runAeiAutoCheckNow() {
+        AeiAutoScheduler.runOnce(appContext)
+        status = "AEI auto-improve check queued (same gates apply; may skip with reason in audit)."
+    }
+    fun approveAeiCandidate() {
+        val state = store.aeiAutoState
+        val pending = state.optString("pendingCandidate")
+        if (pending.isBlank() || !File(pending).exists()) { status = "No pending AEI candidate."; return }
+        state.put("previousModelPath", state.optString("pendingBase"))
+        store.activeModelPath = pending
+        if (state.has("pendingValLoss") && !state.isNull("pendingValLoss"))
+            state.put("baselineValLoss", state.optDouble("pendingValLoss"))
+        state.remove("pendingCandidate"); state.remove("pendingValLoss"); state.remove("pendingBase")
+        state.put("lastReport", "candidate approved and promoted by user: ${File(pending).name}. Rollback available.")
+        store.aeiAutoState = state
+        store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(), "promoted", pending))
+        status = state.optString("lastReport"); refreshAeiAuto()
+    }
+    fun rejectAeiCandidate() {
+        val state = store.aeiAutoState
+        val pending = state.optString("pendingCandidate")
+        if (pending.isNotBlank()) File(pending).delete()
+        state.remove("pendingCandidate"); state.remove("pendingValLoss"); state.remove("pendingBase")
+        state.put("lastReport", "candidate rejected and deleted by user.")
+        store.aeiAutoState = state
+        store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(), "rejected", pending))
+        status = state.optString("lastReport"); refreshAeiAuto()
+    }
+    fun rollbackAeiModel() {
+        val state = store.aeiAutoState
+        val prev = state.optString("previousModelPath")
+        if (prev.isBlank() || !File(prev).exists()) { status = "No previous AEI model to roll back to."; return }
+        val current = store.activeModelPath
+        store.activeModelPath = prev
+        state.put("previousModelPath", current)
+        state.remove("baselineValLoss")
+        state.put("lastReport", "rolled back to ${File(prev).name} by user.")
+        store.aeiAutoState = state
+        store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(), "rollback", prev))
+        status = state.optString("lastReport"); refreshAeiAuto()
+    }
     fun refreshHardware() { hardware = Hardware.probe(appContext) }
     fun updateConfig(mut: (GenConfig) -> Unit) {
         val c = config.copy(); mut(c); config = c; store.config = c

@@ -37,7 +37,7 @@ fun PawField(value: String, onChange: (String) -> Unit, label: String,
 }
 
 @Composable
-private fun ToggleRow(label: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+fun ToggleRow(label: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(label, color = Snow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)

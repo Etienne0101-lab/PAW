@@ -106,3 +106,12 @@ purple-team scanner, DevOps generators, engineering loop and a 16-pair seed
 SFT dataset; TrainLab gains the "AEI seed + KB" corpus and Forge gains an
 AEI card (purple-scan open file, norms-train the primary). Wider SFT still
 needs an F32 base; full specialization is external QLoRA imported as GGUF.
+
+## v1.14.0 candidate — AEI autonomous edge improvement (2026-12-25)
+WorkManager 15-minute gated checks (platform minimum, inexact). Training
+only when all user gates pass (armed, charging, battery/thermal/RAM/storage,
+model idle, no pending candidate, 8 cycles/day cap). Rotating corpus slice,
+held-out block, norms-only candidate GGUF, never overwrites current model.
+Promotion user-approved by default; bounded pre-approved auto-promotion
+only on >=2% held-out valLoss improvement; regressions deleted; rollback
+in Forge; full audit log. Prepared locally, awaiting Stephen's push approval.

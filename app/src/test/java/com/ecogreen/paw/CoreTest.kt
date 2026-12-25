@@ -20,6 +20,7 @@ import com.ecogreen.paw.core.Mesh
 import com.ecogreen.paw.core.SelfConsistency
 import com.ecogreen.paw.core.TrainLab
 import com.ecogreen.paw.core.Aei
+import com.ecogreen.paw.core.AeiAutoImprove
 import com.ecogreen.paw.core.Agent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -282,5 +283,59 @@ class CoreTest {
         assertTrue(Aei.dockerfile().contains("USER node"))
         assertTrue(Aei.compose().contains("cap_drop"))
         assertEquals(11, Aei.LOOP.size)
+    }
+
+    @Test fun aeiAutoImproveGates() {
+        fun gate(armed: Boolean = true, charging: Boolean = true, battery: Int = 80,
+                 thermal: String = "NORMAL", pending: Boolean = false,
+                 cycles: Int = 0, loaded: Boolean = false) =
+            AeiAutoImprove.evaluate(AeiAutoImprove.GateInput(
+                userArmed = armed, requireCharging = true, charging = charging,
+                batteryPct = battery, minBatteryPct = 40, thermal = thermal,
+                lowMemory = false, availRamBytes = 3_000_000_000,
+                storageFreeBytes = 20_000_000_000, modelPresent = true,
+                modelLoadedInApp = loaded, candidatePending = pending,
+                cyclesToday = cycles))
+        assertTrue(gate().run)
+        assertTrue(!gate(armed = false).run)          // user must arm it
+        assertTrue(!gate(charging = false).run)       // charging gate
+        assertTrue(!gate(battery = 20).run)           // battery floor
+        assertTrue(!gate(thermal = "HOT (severe)").run)
+        assertTrue(!gate(pending = true).run)         // one candidate at a time
+        assertTrue(!gate(cycles = AeiAutoImprove.MAX_CYCLES_PER_DAY).run)
+        assertTrue(!gate(loaded = true).run)          // never interrupt active use
+        assertEquals(15L, AeiAutoImprove.INTERVAL_MINUTES)
+    }
+
+    @Test fun aeiAutoImprovePromotionIsUserGated() {
+        // No baseline: always holds for approval, even if pre-approved.
+        assertEquals(AeiAutoImprove.Verdict.HOLD_FOR_APPROVAL,
+            AeiAutoImprove.promotionVerdict(null, 1.20, true).first)
+        // Regression: rejected outright.
+        assertEquals(AeiAutoImprove.Verdict.REJECT,
+            AeiAutoImprove.promotionVerdict(1.20, 1.25, true).first)
+        // Small improvement: holds.
+        assertEquals(AeiAutoImprove.Verdict.HOLD_FOR_APPROVAL,
+            AeiAutoImprove.promotionVerdict(1.20, 1.19, true).first)
+        // Big improvement without pre-approval: still holds for the user.
+        assertEquals(AeiAutoImprove.Verdict.HOLD_FOR_APPROVAL,
+            AeiAutoImprove.promotionVerdict(1.20, 1.10, false).first)
+        // Big improvement with bounded pre-approval: promotes.
+        assertEquals(AeiAutoImprove.Verdict.PROMOTE,
+            AeiAutoImprove.promotionVerdict(1.20, 1.10, true).first)
+        // Missing validation: rejected.
+        assertEquals(AeiAutoImprove.Verdict.REJECT,
+            AeiAutoImprove.promotionVerdict(1.20, null, true).first)
+    }
+
+    @Test fun aeiAutoImproveCorpusRotation() {
+        val corpus = (1..50).joinToString("") { "block-%02d ".format(it).repeat(200) }
+        val a = AeiAutoImprove.corpusSlice(corpus, 1)
+        val b = AeiAutoImprove.corpusSlice(corpus, 2)
+        assertTrue(a != b)
+        assertEquals(a, AeiAutoImprove.corpusSlice(corpus, 1)) // deterministic
+        assertTrue(AeiAutoImprove.heldOut(corpus).isNotEmpty())
+        assertTrue(!a.contains(AeiAutoImprove.heldOut(corpus).take(40)) ||
+            corpus.length <= AeiAutoImprove.SLICE_CHARS)
     }
 }

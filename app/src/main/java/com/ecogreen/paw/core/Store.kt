@@ -127,6 +127,19 @@ class Store(context: Context) {
         prefs.edit().putString("kbGaps", JSONArray(gaps.takeLast(100)).toString()).apply()
     }
 
+    /** AEI auto-improve state: cycle counters, pending candidate, baseline. */
+    var aeiAutoState: JSONObject
+        get() = runCatching { JSONObject(prefs.getString("aeiAutoState", "{}")!!) }
+            .getOrDefault(JSONObject())
+        set(v) { prefs.edit().putString("aeiAutoState", v.toString()).apply() }
+
+    fun appendAeiAudit(line: String) {
+        runCatching { File(root, "aei-auto-audit.log").appendText(line + "\n") }
+    }
+    fun aeiAuditTail(n: Int = 20): List<String> = runCatching {
+        File(root, "aei-auto-audit.log").readLines().takeLast(n)
+    }.getOrDefault(emptyList())
+
     var activeModelPath: String
         get() = prefs.getString("activeModel", "") ?: ""
         set(v) { prefs.edit().putString("activeModel", v).apply() }

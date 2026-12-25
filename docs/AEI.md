@@ -42,3 +42,8 @@ their own licenses, shown in the catalog before download.
 Norms tuning is modest adaptation, not a new model. On-device numbers
 (tokens/sec, loss curves) come from PAW's measured stats on your S24 FE —
 nothing here claims a figure the phone hasn't produced.
+
+## Autonomous improvement
+
+See [AEI-AUTO-IMPROVE.md](AEI-AUTO-IMPROVE.md): user-armed 15-minute gated
+checks, candidate-only training, user-approved promotion, rollback.

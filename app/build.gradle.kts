@@ -13,8 +13,8 @@ android {
         applicationId = "com.ecogreen.paw"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1130
-        versionName = "1.13.0"
+        versionCode = 1140
+        versionName = "1.14.0"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild {
             cmake {
@@ -70,6 +70,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")  // real org.json for JVM unit tests (android.jar is stubbed)
     androidTestImplementation(composeBom)
