@@ -97,6 +97,61 @@ object AeiAutoImprove {
         }
     }
 
+
+    // ---- Rigorous-criteria bypass (Stephen, 2026-12-25) ----
+    // Certain improvements may bypass the approval gate ONLY by passing
+    // every criterion below with measured evidence. Anything else — wider
+    // training scopes, base-model swaps, config/code/policy changes — is
+    // never eligible and always waits for the user.
+    const val RIGOROUS_VAL_MARGIN = 0.05      // >=5% held-out improvement
+    const val RIGOROUS_APPLIED_MIN = 0.75     // mean applied-knowledge score
+    const val RIGOROUS_APPLIED_FLOOR = 0.50   // per-task floor
+    const val RIGOROUS_MIN_CYCLES = 3         // evidence history required
+    val BYPASS_ELIGIBLE = setOf("norms-curriculum-candidate", "curriculum-environment",
+        "mastery-update")
+    val BYPASS_NEVER = setOf("wider-scope-training", "base-model-swap",
+        "config-change", "code-change", "security-policy-change", "data-deletion")
+
+    data class RigorousEvidence(
+        val improvementType: String, val baselineValLoss: Double?,
+        val candidateValLoss: Double?, val appliedScores: List<Double>,
+        val corpusCriticalFindings: Int, val candidateIsGguf: Boolean,
+        val candidateSizeRatio: Double, val completedCycles: Int,
+        val rollbackAvailable: Boolean, val environmentValid: Boolean)
+    data class RigorousDecision(val bypass: Boolean, val checklist: List<String>) {
+        fun line() = (if (bypass) "RIGOROUS BYPASS PASS: " else "rigorous bypass not met: ") +
+            checklist.joinToString("; ")
+    }
+    fun evaluateRigorousBypass(e: RigorousEvidence): RigorousDecision {
+        val checks = mutableListOf<Pair<Boolean, String>>()
+        checks += (e.improvementType in BYPASS_ELIGIBLE) to
+            "eligible type (${e.improvementType})"
+        checks += (e.improvementType !in BYPASS_NEVER) to "not a never-bypass type"
+        val improvement = if (e.baselineValLoss != null && e.candidateValLoss != null &&
+            e.baselineValLoss > 0)
+            (e.baselineValLoss - e.candidateValLoss) / e.baselineValLoss else null
+        checks += (improvement != null && improvement >= RIGOROUS_VAL_MARGIN) to
+            "learned knowledge: held-out valLoss improvement " +
+            (improvement?.let { "%.1f%%".format(it * 100) } ?: "unmeasured") +
+            " >= ${RIGOROUS_VAL_MARGIN * 100}%"
+        val mean = if (e.appliedScores.isEmpty()) 0.0 else e.appliedScores.average()
+        checks += (e.appliedScores.size >= 3 && mean >= RIGOROUS_APPLIED_MIN &&
+            e.appliedScores.all { it >= RIGOROUS_APPLIED_FLOOR }) to
+            "applied knowledge: ${e.appliedScores.size} tasks, mean " +
+            "%.2f".format(mean) + " >= $RIGOROUS_APPLIED_MIN, floor $RIGOROUS_APPLIED_FLOOR"
+        checks += (e.corpusCriticalFindings == 0) to
+            "no critical security findings in training corpus (${e.corpusCriticalFindings})"
+        checks += e.candidateIsGguf to "candidate is a valid GGUF"
+        checks += (e.candidateSizeRatio in 0.5..1.5) to
+            "candidate size sane vs base (ratio ${"%.2f".format(e.candidateSizeRatio)})"
+        checks += (e.completedCycles >= RIGOROUS_MIN_CYCLES) to
+            "evidence history: ${e.completedCycles} completed cycles >= $RIGOROUS_MIN_CYCLES"
+        checks += e.rollbackAvailable to "rollback model retained"
+        checks += e.environmentValid to "generated environment structurally valid"
+        return RigorousDecision(checks.all { it.first },
+            checks.map { (ok, label) -> (if (ok) "PASS " else "FAIL ") + label })
+    }
+
     fun candidateName(baseName: String, cycleIndex: Int, stamp: String) =
         "$baseName-aei-auto-c$cycleIndex-$stamp.gguf"
 

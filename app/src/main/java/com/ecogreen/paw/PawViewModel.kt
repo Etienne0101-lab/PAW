@@ -206,6 +206,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     fun refreshAeiAuto() {
         aeiAutoReport = store.aeiAutoState.optString("lastReport")
         aeiPendingCandidate = store.aeiAutoState.optString("pendingCandidate")
+        aeiCurriculumSummary = AeiCurriculum.summary(AeiCurriculum.mastery(store.aeiAutoState))
         installed.clear(); installed.addAll(runCatching { store.installedModels() }.getOrDefault(emptyList()))
     }
     fun setAeiAutoEnabled(on: Boolean) {
@@ -247,6 +248,23 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         store.aeiAutoState = state
         store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(), "rejected", pending))
         status = state.optString("lastReport"); refreshAeiAuto()
+    }
+    var aeiCurriculumSummary by mutableStateOf(
+        AeiCurriculum.summary(AeiCurriculum.mastery(store.aeiAutoState))); private set
+    fun generateAeiEnvironment() {
+        val state = store.aeiAutoState
+        val mastery = AeiCurriculum.mastery(state)
+        val cycle = state.optInt("cycleIndex", 0) + 1
+        val plan = AeiCurriculum.planCycle(cycle, mastery)
+        val problems = AeiCurriculum.validateEnvironment(plan.env)
+        if (problems.isNotEmpty()) { status = "Environment validation failed: $problems"; return }
+        val project = AeiCurriculum.writeEnvironment(store.root, plan.env)
+        refreshForgeProjects()
+        aeiCurriculumSummary = AeiCurriculum.summary(mastery)
+        status = "Generated ${project.name} (${plan.domain.name}, ${plan.difficulty}) in Forge. " +
+            "Export ZIP to run its tests off-phone; PAW never executes code."
+        store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(),
+            "environment-manual", project.name))
     }
     fun rollbackAeiModel() {
         val state = store.aeiAutoState

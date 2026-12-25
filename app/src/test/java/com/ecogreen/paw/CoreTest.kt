@@ -21,6 +21,7 @@ import com.ecogreen.paw.core.SelfConsistency
 import com.ecogreen.paw.core.TrainLab
 import com.ecogreen.paw.core.Aei
 import com.ecogreen.paw.core.AeiAutoImprove
+import com.ecogreen.paw.core.AeiCurriculum
 import com.ecogreen.paw.core.Agent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -337,5 +338,57 @@ class CoreTest {
         assertTrue(AeiAutoImprove.heldOut(corpus).isNotEmpty())
         assertTrue(!a.contains(AeiAutoImprove.heldOut(corpus).take(40)) ||
             corpus.length <= AeiAutoImprove.SLICE_CHARS)
+    }
+
+    @Test fun aeiCurriculumDomainsAndMastery() {
+        assertEquals(12, AeiCurriculum.DOMAINS.size)
+        assertTrue(AeiCurriculum.DOMAINS.any { it.id == "environments" })
+        assertTrue(AeiCurriculum.DOMAINS.all { it.rubric.isNotEmpty() && it.topics.isNotEmpty() })
+        val m = AeiCurriculum.DOMAINS.associate { it.id to 0.9 }.toMutableMap()
+        m["security"] = 0.1
+        assertEquals("security", AeiCurriculum.weakestDomain(m).id)
+        AeiCurriculum.updateMastery(m, "security", 1.0)
+        assertTrue((m["security"] ?: 0.0) > 0.1)
+        assertEquals("foundation", AeiCurriculum.difficulty(0.1))
+        assertEquals("advanced", AeiCurriculum.difficulty(0.9))
+        val plan = AeiCurriculum.planCycle(3, m)
+        assertTrue(plan.focusedCorpus.contains("<|im_start|>assistant"))
+    }
+
+    @Test fun aeiDynamicEnvironmentGeneration() {
+        val domain = AeiCurriculum.DOMAINS.first { it.id == "environments" }
+        val env = AeiCurriculum.generateEnvironment(domain, 7, 0.2)
+        assertTrue(env.name.contains("aei-lab-environments"))
+        assertTrue(AeiCurriculum.validateEnvironment(env).isEmpty())
+        assertTrue(env.files.keys.any { it.startsWith("src/") })
+        assertTrue(env.files.keys.any { it.startsWith("tests/") })
+        assertTrue(env.files.getValue("environment.yml").contains("secrets: none"))
+        val good = "reproducible pinned test rubric ```code```"
+        assertTrue(AeiCurriculum.scoreResponse(domain, good) >
+            AeiCurriculum.scoreResponse(domain, "no idea"))
+        assertEquals(0.0, AeiCurriculum.scoreResponse(domain, ""), 1e-9)
+    }
+
+    @Test fun aeiRigorousBypassCriteria() {
+        fun evidence(type: String = "norms-curriculum-candidate",
+                     base: Double? = 1.20, cand: Double? = 1.10,
+                     scores: List<Double> = listOf(0.9, 0.8, 0.85),
+                     critical: Int = 0, cycles: Int = 5) =
+            AeiAutoImprove.evaluateRigorousBypass(AeiAutoImprove.RigorousEvidence(
+                improvementType = type, baselineValLoss = base, candidateValLoss = cand,
+                appliedScores = scores, corpusCriticalFindings = critical,
+                candidateIsGguf = true, candidateSizeRatio = 1.0,
+                completedCycles = cycles, rollbackAvailable = true,
+                environmentValid = true))
+        assertTrue(evidence().bypass)                              // all criteria pass
+        assertTrue(!evidence(cand = 1.16).bypass)                  // <5% learned gain
+        assertTrue(!evidence(scores = listOf(0.9, 0.4, 0.9)).bypass) // applied floor
+        assertTrue(!evidence(scores = listOf(0.9, 0.9)).bypass)    // too few tasks
+        assertTrue(!evidence(critical = 1).bypass)                 // corpus safety
+        assertTrue(!evidence(cycles = 2).bypass)                   // evidence history
+        assertTrue(!evidence(base = null).bypass)                  // no baseline
+        assertTrue(!evidence(type = "base-model-swap").bypass)     // never eligible
+        assertTrue(!evidence(type = "code-change").bypass)
+        assertTrue(evidence().checklist.all { it.startsWith("PASS") })
     }
 }

@@ -21,6 +21,7 @@ import com.ecogreen.paw.core.Forge
 import com.ecogreen.paw.core.ForgeModes
 import com.ecogreen.paw.core.Aei
 import com.ecogreen.paw.core.AeiAutoImprove
+import com.ecogreen.paw.core.AeiCurriculum
 
 @Composable
 fun ForgeScreen(vm: PawViewModel) {
@@ -134,6 +135,13 @@ fun ForgeScreen(vm: PawViewModel) {
                     "Off = every candidate waits for your Approve tap. On = auto-promote only if held-out valLoss improves >=2%; regressions are deleted, rollback stays available.",
                     vm.config.aeiAutoPreApprovedPromote) { on ->
                         vm.updateConfig { it.aeiAutoPreApprovedPromote = on } }
+                ToggleRow("Rigorous-criteria bypass",
+                    "Certain improvements only (norms curriculum candidates, environments, mastery). " +
+                    "Bypasses approval ONLY if every criterion passes with evidence: >=5% held-out " +
+                    "valLoss improvement, applied-knowledge tasks mean >=0.75, no critical corpus " +
+                    "findings, valid GGUF, >=3 prior cycles, rollback retained. Anything else waits for you.",
+                    vm.config.aeiAutoRigorousBypass) { on ->
+                        vm.updateConfig { it.aeiAutoRigorousBypass = on } }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GhostButton("Check now (gated)", Modifier.weight(1f)) { vm.runAeiAutoCheckNow() }
                     GhostButton("Refresh status", Modifier.weight(1f)) { vm.refreshAeiAuto() }
@@ -150,6 +158,12 @@ fun ForgeScreen(vm: PawViewModel) {
                 }
                 if (vm.aeiAutoReport.isNotBlank())
                     Text("Last cycle: " + vm.aeiAutoReport, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
+                Text("Autonomous curriculum", color = Snow, fontWeight = FontWeight.Bold)
+                Text(AeiCurriculum.guidance(), color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+                Text(vm.aeiCurriculumSummary, color = Mist, fontSize = 11.sp, lineHeight = 16.sp)
+                GhostButton("Generate coding environment (weakest domain)", Modifier.fillMaxWidth()) {
+                    vm.generateAeiEnvironment()
+                }
             }
         }
         if (vm.forgeProject != null) {

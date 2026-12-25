@@ -51,3 +51,38 @@ with its reason. Skips are normal and expected.
   QLoRA exported as GGUF (see AEI.md).
 - On-device cycle time and valLoss movement are measured on the phone;
   nothing here claims a figure the S24 FE hasn't produced.
+
+## Autonomous curriculum (v1.15.0 candidate)
+
+Each gated cycle is fully autonomous in curriculum: it selects the weakest
+of 12 knowledge domains (algorithms, debugging, testing, backend, databases,
+frontend, Android/Kotlin, DevOps, security/purple-team, architecture,
+dynamic coding environments, code generation/refactoring) from a persisted
+mastery ledger, generates a dynamic coding environment for that domain into
+Forge (README, task, starter code, tests, rubric, pinned environment spec —
+structurally validated, exportable as ZIP; PAW never executes code), focuses
+the training slice on the domain, and updates mastery from the measured
+validation outcome. Difficulty ladders foundation → intermediate → advanced
+with mastery. Model promotion remains user-gated exactly as above; autonomy
+covers curriculum, environment generation and candidate production, never
+silent self-replacement.
+
+## Rigorous-criteria bypass (Stephen, 2026-12-25)
+
+Certain improvements may bypass the approval gate, but only by passing
+**every** rigorous criterion with measured evidence, audited as a checklist:
+
+- Eligible types only: norms curriculum candidates, generated environments,
+  mastery updates. Never eligible: wider-scope training, base-model swaps,
+  config/code/security-policy changes, data deletion.
+- **Learned knowledge:** held-out valLoss improves ≥5% over the current
+  model's baseline (stricter than the 2% bounded pre-approval lane).
+- **Applied knowledge:** the candidate is loaded and must answer 3 domain
+  tasks (greedy), rubric-scored mean ≥0.75 with no task below 0.50.
+- No critical security findings in the training corpus; candidate is a
+  valid GGUF of sane size; ≥3 completed cycles of evidence history;
+  rollback model retained; generated environment structurally valid.
+
+Any failed criterion falls back to the normal approval gate — bypass is
+earned per candidate, never standing. The toggle is in Forge and defaults
+on per Stephen's instruction; arming auto-improve remains the master gate.

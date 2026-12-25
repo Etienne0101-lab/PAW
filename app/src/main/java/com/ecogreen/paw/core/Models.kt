@@ -50,7 +50,8 @@ data class GenConfig(
     var aeiAutoEnabled: Boolean = false,
     var aeiAutoRequireCharging: Boolean = true,
     var aeiAutoMinBattery: Int = 40,
-    var aeiAutoPreApprovedPromote: Boolean = false
+    var aeiAutoPreApprovedPromote: Boolean = false,
+    var aeiAutoRigorousBypass: Boolean = true // Stephen 2026-12-25: rigorous-criteria bypass
 ) {
     fun toJson() = JSONObject().apply {
         put("profile", profile.name); put("threads", threads); put("ctx", ctx); put("batch", batch)
@@ -66,6 +67,7 @@ data class GenConfig(
         put("teacherTopics", teacherTopics)
         put("aeiAutoEnabled", aeiAutoEnabled); put("aeiAutoRequireCharging", aeiAutoRequireCharging)
         put("aeiAutoMinBattery", aeiAutoMinBattery); put("aeiAutoPreApprovedPromote", aeiAutoPreApprovedPromote)
+        put("aeiAutoRigorousBypass", aeiAutoRigorousBypass)
     }
     companion object {
         fun fromJson(o: JSONObject) = GenConfig(
@@ -101,7 +103,8 @@ data class GenConfig(
             aeiAutoEnabled = o.optBoolean("aeiAutoEnabled", false),
             aeiAutoRequireCharging = o.optBoolean("aeiAutoRequireCharging", true),
             aeiAutoMinBattery = o.optInt("aeiAutoMinBattery", 40),
-            aeiAutoPreApprovedPromote = o.optBoolean("aeiAutoPreApprovedPromote", false)
+            aeiAutoPreApprovedPromote = o.optBoolean("aeiAutoPreApprovedPromote", false),
+            aeiAutoRigorousBypass = o.optBoolean("aeiAutoRigorousBypass", true)
         )
     }
 }

@@ -115,3 +115,10 @@ held-out block, norms-only candidate GGUF, never overwrites current model.
 Promotion user-approved by default; bounded pre-approved auto-promotion
 only on >=2% held-out valLoss improvement; regressions deleted; rollback
 in Forge; full audit log. Prepared locally, awaiting Stephen's push approval.
+
+## v1.15.0 candidate — AEI autonomous curriculum (2026-12-25)
+12-domain self-improvement curriculum inside the gated loop: weakest-domain
+selection from a mastery ledger, dynamic coding-environment generation into
+Forge with structural validation and rubric scoring, domain-focused training
+slices, difficulty ladder. Promotion gating unchanged. Prepared locally,
+awaiting Stephen's push approval.

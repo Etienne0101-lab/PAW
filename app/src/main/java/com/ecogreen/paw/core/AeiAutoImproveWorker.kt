@@ -66,7 +66,16 @@ class AeiAutoImproveWorker(ctx: Context, params: WorkerParameters) :
         if (Knowledge.chunkCount == 0) runCatching { Knowledge.restore(store.docsDir) }
         val corpus = Aei.trainingCorpus() + "\n" + Knowledge.allText().take(200_000)
         val cycle = state.optInt("cycleIndex", 0) + 1
-        val slice = AeiAutoImprove.corpusSlice(corpus, cycle)
+        // Autonomous curriculum: weakest domain, generated environment, focused slice.
+        val mastery = AeiCurriculum.mastery(state)
+        val plan = AeiCurriculum.planCycle(cycle, mastery)
+        val envProblems = AeiCurriculum.validateEnvironment(plan.env)
+        if (envProblems.isEmpty()) {
+            runCatching { AeiCurriculum.writeEnvironment(store.root, plan.env) }
+            audit("environment", "generated ${plan.env.name} (${plan.domain.name}, ${plan.difficulty}) into Forge")
+        } else audit("environment", "generated environment failed validation: $envProblems")
+        state.put("lastDomain", plan.domain.id)
+        val slice = plan.focusedCorpus + "\n" + AeiAutoImprove.corpusSlice(corpus, cycle)
         if (slice.length < 2_000) {
             state.put("lastReport", "skipped: corpus slice too small (${slice.length} chars)")
             store.aeiAutoState = state; audit("check", state.optString("lastReport"))
@@ -75,7 +84,7 @@ class AeiAutoImproveWorker(ctx: Context, params: WorkerParameters) :
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
             .format(java.util.Date())
         val out = File(store.modelsDir, AeiAutoImprove.candidateName(base.name, cycle, stamp))
-        audit("train-start", "cycle $cycle on ${base.file.name}, slice ${slice.length} chars, norms-only")
+        audit("train-start", "cycle $cycle domain=${plan.domain.id} (${plan.difficulty}) on ${base.file.name}, slice ${slice.length} chars, norms-only")
         val result = runCatching {
             NativeBridge.nativeTrain(base.file.absolutePath, slice, out.absolutePath,
                 256, 1, AeiAutoImprove.LEARNING_RATE, 0, cfg.threads, 0)
@@ -93,7 +102,47 @@ class AeiAutoImproveWorker(ctx: Context, params: WorkerParameters) :
         val valLoss = if (epochs != null && epochs.length() > 0)
             epochs.optJSONObject(epochs.length() - 1)?.optDouble("valLoss") else null
         val baseline = if (state.has("baselineValLoss")) state.optDouble("baselineValLoss") else null
-        val (verdict, why) = AeiAutoImprove.promotionVerdict(
+        // Rigorous-criteria bypass: candidate must demonstrate applied
+        // knowledge by answering domain tasks, scored against rubrics.
+        var rigorous: AeiAutoImprove.RigorousDecision? = null
+        if (cfg.aeiAutoRigorousBypass) {
+            val appliedScores = runCatching {
+                val scores = mutableListOf<Double>()
+                val loadErr = NativeBridge.nativeLoad(out.absolutePath, 2048, cfg.threads, 512)
+                if (loadErr.isEmpty()) {
+                    try {
+                        val cross = AeiCurriculum.DOMAINS.first { it.id != plan.domain.id }
+                        val tasks = listOf(plan.domain to plan.domain.task,
+                            plan.domain to plan.domain.seedQ, cross to cross.task)
+                        for ((taskDomain, task) in tasks) {
+                            val prompt = "<|im_start|>system\nYou are AEI, a senior software " +
+                                "engineering intelligence. Answer with working detail.<|im_end|>\n" +
+                                "<|im_start|>user\n$task<|im_end|>\n<|im_start|>assistant\n"
+                            val sb = StringBuilder()
+                            NativeBridge.nativeGenerate(prompt, 192, 0f, 0.9f, 40, 42L, "",
+                                TokenSink { piece -> sb.append(piece) })
+                            scores += AeiCurriculum.scoreResponse(taskDomain, sb.toString())
+                        }
+                    } finally { runCatching { NativeBridge.nativeUnload() } }
+                }
+                scores
+            }.getOrDefault(emptyList())
+            rigorous = AeiAutoImprove.evaluateRigorousBypass(AeiAutoImprove.RigorousEvidence(
+                improvementType = "norms-curriculum-candidate",
+                baselineValLoss = baseline, candidateValLoss = valLoss,
+                appliedScores = appliedScores,
+                corpusCriticalFindings = Aei.scanText(slice).count { it.severity == "critical" },
+                candidateIsGguf = Store.isGguf(out),
+                candidateSizeRatio = if (base.file.length() > 0)
+                    out.length().toDouble() / base.file.length() else 0.0,
+                completedCycles = cycle - 1,
+                rollbackAvailable = base.file.exists(),
+                environmentValid = envProblems.isEmpty()))
+            audit("rigorous-bypass", rigorous.line())
+        }
+        val (verdict, why) = if (rigorous?.bypass == true)
+            AeiAutoImprove.Verdict.PROMOTE to rigorous.line()
+        else AeiAutoImprove.promotionVerdict(
             baseline, valLoss, cfg.aeiAutoPreApprovedPromote)
         when (verdict) {
             AeiAutoImprove.Verdict.REJECT -> {
@@ -104,7 +153,7 @@ class AeiAutoImproveWorker(ctx: Context, params: WorkerParameters) :
                 state.put("previousModelPath", base.file.absolutePath)
                 store.activeModelPath = out.absolutePath
                 if (valLoss != null) state.put("baselineValLoss", valLoss)
-                state.put("lastReport", "cycle $cycle auto-promoted ${out.name}: $why. Rollback in Forge.")
+                state.put("lastReport", "cycle $cycle promoted ${out.name}: $why. Rollback in Forge.")
             }
             AeiAutoImprove.Verdict.HOLD_FOR_APPROVAL -> {
                 state.put("pendingCandidate", out.absolutePath)
@@ -113,6 +162,15 @@ class AeiAutoImproveWorker(ctx: Context, params: WorkerParameters) :
                 state.put("lastReport", "cycle $cycle candidate ${out.name} awaiting your approval: $why")
             }
         }
+        val outcome = when (verdict) {
+            AeiAutoImprove.Verdict.PROMOTE -> 1.0
+            AeiAutoImprove.Verdict.HOLD_FOR_APPROVAL -> 0.6
+            AeiAutoImprove.Verdict.REJECT -> 0.2
+        }
+        AeiCurriculum.updateMastery(mastery, plan.domain.id, outcome)
+        AeiCurriculum.saveMastery(state, mastery)
+        state.put("lastReport", state.optString("lastReport") +
+            " Domain ${plan.domain.name} mastery now ${"%.0f".format((mastery[plan.domain.id] ?: 0.0) * 100)}%.")
         store.aeiAutoState = state
         audit("cycle-$cycle", state.optString("lastReport"))
         Result.success()
