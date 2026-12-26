@@ -104,13 +104,13 @@ object Orchestrator {
         for ((agentName, task) in subtasks) {
             val agent = agents.firstOrNull { it.name.equals(agentName, true) } ?: lead
             val step = AgentStep(agent.name, task); onStep(step)
-            val context = buildString {
-                if (agent.useRag) append(Knowledge.contextBlock(task))
+            val context = withContext(Dispatchers.IO) { buildString {
+                if (agent.useRag) append(McaX.augmentedContextBlock(task))
                 if (results.isNotEmpty()) {
                     appendLine("Prior subtask results:")
                     results.forEach { appendLine("- [${it.agent}] ${it.task}: ${it.output.take(600)}") }
                 }
-            }
+            } }
             val toolHint = if (agent.tools.isEmpty()) "" else
                 "\nTools available: ${agent.tools.joinToString(", ")}. To use one, reply with exactly [TOOL:name argument] and nothing else."
             var messages = listOf(

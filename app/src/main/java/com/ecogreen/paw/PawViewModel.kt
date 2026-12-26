@@ -101,6 +101,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             }
         }
         step("knowledge") { Knowledge.restore(store.docsDir) }
+        step("mcax") { McaX.init(app, store) }
         step("usage") { usageToday = store.usageToday() }
         step("forge") { refreshForgeProjects() }
         step("gaps") { kbGaps.addAll(store.kbGaps()) }
@@ -401,7 +402,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                     if (a.isImage) "[Image attached: ${a.name}]"
                     else "--- ${a.name} ---\n" + a.text.take(12000)
                 }
-            val context = buildContext(agent, text) + attachCtx
+            val context = withContext(Dispatchers.IO) { buildContext(agent, text) } + attachCtx
             val history = conv.messages.dropLast(1).takeLast(24)
             val messages = listOf(ChatMessage("system", agent.systemPrompt +
                 if (context.isNotBlank()) "\n\n$context" else "")) +
@@ -495,7 +496,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
             appendLine("User-approved memories (local only):")
             memories.take(20).forEach { appendLine("- [${it.kind}] ${it.text}") }
         }
-        if (agent.useRag) append(Knowledge.contextBlock(query))
+        if (agent.useRag) append(McaX.augmentedContextBlock(query))
     }
 
     fun runAgentWorkflow(objective: String, lead: Agent) {
@@ -783,6 +784,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
 
     fun trainCorpus(source: String, pasted: String): String = when (source) {
         "kb" -> Knowledge.allText()
+        "mcax" -> McaX.gatedTrainingCorpus().ifBlank { Knowledge.allText() }
         "skill" -> skills.firstOrNull()?.let { Knowledge.textForDocs(it.docs) } ?: ""
         "synthetic" -> syntheticDataset
         "chats" -> conversations.joinToString("\n\n") { c ->
