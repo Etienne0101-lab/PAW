@@ -71,6 +71,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")  // AEI auto-improve periodic worker
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")  // real org.json for JVM unit tests (android.jar is stubbed)
     androidTestImplementation(composeBom)
