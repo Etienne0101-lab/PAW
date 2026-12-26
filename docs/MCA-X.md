@@ -21,11 +21,16 @@ gates are unchanged.
 ## Setup
 
 1. Deploy MCA-X (see MCA-X `docs/DEPLOYMENT.md`) or run it on a LAN host.
-2. In PAW settings set the MCA-X base URL (https; http only for
-   localhost/private LAN) and API key. The key is stored in PAW's
-   Android-Keystore Vault (provider slot `mcax`), never in plaintext.
+2. In PAW's Developer Console, "MCA-X cognitive layer" card: set the
+   base URL (https; http only for localhost/private LAN) and API key,
+   then Save. The key is stored in PAW's Android-Keystore Vault
+   (provider slot `mcax`), never in plaintext and never shown back;
+   leave the field blank to keep a saved key, or Clear key to remove it.
    The gated-corpus export endpoint requires an MCA-X admin-role key.
-3. Enable the MCA-X toggle.
+3. Tap **Test connection** — it checks liveness and, when a key is
+   saved, that the key is accepted. Then enable the MCA-X toggle.
+   The status line shows off / not configured / reachable / unreachable;
+   unreachable always fails open to local RAG.
 
 ## Benchmarking
 

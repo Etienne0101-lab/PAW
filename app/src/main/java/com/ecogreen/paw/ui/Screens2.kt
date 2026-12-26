@@ -22,6 +22,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ecogreen.paw.PawViewModel
 import com.ecogreen.paw.core.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun PawField(value: String, onChange: (String) -> Unit, label: String,
@@ -375,7 +378,7 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
                     }
                     Text("Corpus", color = Snow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("kb" to "Knowledge base", "skill" to "Latest skill", "synthetic" to "Synthetic SFT", "chats" to "Chat history", "paste" to "Paste text")
+                        listOf("kb" to "Knowledge base", "mcax" to "MCA-X gated", "skill" to "Latest skill", "synthetic" to "Synthetic SFT", "chats" to "Chat history", "paste" to "Paste text")
                             .forEach { (id, label) ->
                                 FilterChip(selected = source == id, onClick = { source = id },
                                     label = { Text(label, fontSize = 11.sp) },
@@ -544,6 +547,89 @@ private fun ProviderRow(vm: PawViewModel, preset: ProviderPreset) {
     }
 }
 
+/**
+ * MCA-X cognitive-layer settings: toggle (default OFF), base URL, API key
+ * (Keystore Vault slot "mcax", write-only -- a stored key is never shown),
+ * and a connection test. Disabled/unconfigured/unreachable = exact local
+ * RAG behaviour (fail-open); nothing changes until Stephen configures it.
+ */
+@Composable
+private fun McaXSettingsCard(vm: PawViewModel) {
+    var enabled by remember { mutableStateOf(McaX.enabled) }
+    var url by remember { mutableStateOf(McaX.baseUrl) }
+    var keyInput by remember { mutableStateOf("") }
+    var hasKey by remember { mutableStateOf(McaX.hasApiKey) }
+    var note by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    var reachable by remember { mutableStateOf<Boolean?>(null) }
+    val scope = rememberCoroutineScope()
+    val urlError = if (url.isBlank()) null else McaX.validateBaseUrl(url)
+
+    GlassCard(Modifier.fillMaxWidth()) {
+        Text("MCA-X cognitive layer", color = Snow, fontWeight = FontWeight.Bold)
+        Text("Epistemic/provenance-gated memory and guarded evidence from your deployed MCA-X, " +
+            "appended to agent/chat context; TrainLab corpus source 'mcax' trains only on " +
+            "VERIFIED/OBSERVED records with provenance. Off, unconfigured, or unreachable = " +
+            "local RAG exactly as before. Promotion gates are untouched.",
+            color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
+        ToggleRow("Enable MCA-X grounding",
+            "Default off. Takes effect once a valid base URL is saved; failures fall back to local RAG.",
+            enabled) { on ->
+                enabled = on; McaX.enabled = on; reachable = null
+                note = if (on && McaX.baseUrl.isBlank())
+                    "Enabled — now save a base URL below to activate grounding."
+                else if (on) "MCA-X grounding enabled."
+                else "MCA-X grounding off — local RAG only."
+            }
+        PawField(url, { url = it }, "Base URL (e.g. https://mca.example.com)",
+            Modifier.fillMaxWidth(), singleLine = true)
+        if (urlError != null) Text(urlError, color = Rose, fontSize = 11.sp)
+        PawField(keyInput, { keyInput = it },
+            if (hasKey) "API key (saved — leave blank to keep)" else "API key (Keystore-encrypted, never shown)",
+            Modifier.fillMaxWidth(), singleLine = true, password = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("Save", Modifier.weight(1f)) {
+                val err = if (url.isBlank()) null else McaX.validateBaseUrl(url)
+                if (err != null) { note = err; return@GhostButton }
+                McaX.baseUrl = url; url = McaX.baseUrl
+                if (keyInput.isNotBlank()) { McaX.setApiKey(keyInput.trim()); keyInput = ""; hasKey = true }
+                reachable = null
+                note = "Saved." + if (hasKey) " API key in Keystore vault." else " No API key saved yet."
+                vm.statusHint("MCA-X settings saved.")
+            }
+            GhostButton(if (testing) "Testing…" else "Test connection", Modifier.weight(1f)) {
+                if (testing) return@GhostButton
+                if (vm.config.offlineMode) { note = "Offline mode blocks connection tests."; return@GhostButton }
+                val err = McaX.validateBaseUrl(url)
+                if (err != null) { note = err; return@GhostButton }
+                McaX.baseUrl = url; url = McaX.baseUrl
+                if (keyInput.isNotBlank()) { McaX.setApiKey(keyInput.trim()); keyInput = ""; hasKey = true }
+                testing = true; note = "Testing MCA-X…"
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { McaX.testConnection() }
+                    testing = false
+                    reachable = result.startsWith("Reachable")
+                    note = result
+                    PawLog.add("MCA-X connection test: $result")
+                }
+            }
+            if (hasKey) GhostButton("Clear key", Modifier.weight(1f)) {
+                McaX.clearApiKey(); hasKey = false; keyInput = ""; reachable = null
+                note = "API key cleared from Keystore vault."
+            }
+        }
+        Text("Status: " + when {
+                !enabled -> "off — local RAG only"
+                McaX.baseUrl.isBlank() -> "enabled, not configured (no base URL)"
+                reachable == true -> "enabled · configured · reachable"
+                reachable == false -> "enabled · configured · unreachable (fail-open to local RAG)"
+                else -> "enabled · configured · not tested yet"
+            } + if (hasKey) " · key saved" else " · no key",
+            color = if (reachable == true) Lime else Teal, fontSize = 12.sp)
+        if (note.isNotBlank()) Text(note, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
+    }
+}
+
 @Composable
 fun DevScreen(vm: PawViewModel) {
     val context = LocalContext.current
@@ -601,6 +687,7 @@ fun DevScreen(vm: PawViewModel) {
                 Text(vm.providerNote, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
             Providers.presets.forEach { preset -> ProviderRow(vm, preset) }
         }
+        McaXSettingsCard(vm)
         GlassCard(Modifier.fillMaxWidth()) {
             Text("Single provider (legacy)", color = Snow, fontWeight = FontWeight.Bold)
             ToggleRow("Enable cloud routing", "When on (and a key+model are set), chat uses the cloud provider instead of the local model. Local remains the default.",

@@ -52,20 +52,56 @@ object McaX {
 
     /** API key via PAW's Keystore Vault slot; write-only from settings UI. */
     fun setApiKey(key: String) { store?.setProviderKey(KEY_PROVIDER_ID, key) }
+    fun clearApiKey() { store?.setProviderKey(KEY_PROVIDER_ID, "") }
     private fun apiKey(): String = store?.providerKey(KEY_PROVIDER_ID) ?: ""
+
+    /** Whether a key is stored. The key itself is never exposed to the UI. */
+    val hasApiKey: Boolean get() = apiKey().isNotEmpty()
 
     val configured: Boolean get() = enabled && baseUrl.isNotBlank()
 
-    private fun requireAllowedUrl(url: String) {
-        val u = URL(url)
-        if (u.protocol == "https") return
+    /**
+     * Settings-UI validation for a candidate base URL. Returns null when
+     * acceptable, else a user-facing error. https anywhere; http only for
+     * localhost/private-LAN hosts (same rule the client enforces per call).
+     */
+    fun validateBaseUrl(candidate: String): String? {
+        val url = candidate.trim().trimEnd('/')
+        if (url.isBlank()) return "Enter the MCA-X base URL (e.g. https://mca.example.com)."
+        val u = runCatching { URL(url) }.getOrNull()
+            ?: return "That is not a valid URL."
+        if (u.host.isNullOrBlank()) return "URL needs a host (e.g. https://mca.example.com)."
+        if (u.protocol == "https") return null
         val host = u.host.lowercase()
         val local = host == "localhost" || host == "127.0.0.1" || host == "::1" ||
             host.startsWith("192.168.") || host.startsWith("10.") ||
             Regex("""172\.(1[6-9]|2\d|3[01])\..*""").matches(host)
-        require(u.protocol == "http" && local) {
-            "MCA-X base URL must be https (http allowed only for localhost/private LAN)"
-        }
+        return if (u.protocol == "http" && local) null
+            else "MCA-X base URL must be https (http allowed only for localhost/private LAN)."
+    }
+
+    private fun requireAllowedUrl(url: String) {
+        validateBaseUrl(url)?.let { throw IllegalArgumentException(it) }
+    }
+
+    /**
+     * Connection test for settings UI: liveness (/api/v1/health, public)
+     * plus, when a key is stored, an authenticated reader probe
+     * (/api/v1/metrics) so a wrong key is caught here, not at chat time.
+     * Returns a user-facing result line; never throws. Blocking network
+     * call with 3s timeouts -- call off the main thread.
+     */
+    fun testConnection(): String {
+        validateBaseUrl(baseUrl)?.let { return it }
+        val health = runCatching { get("/api/v1/health") }
+            .getOrElse { return "Unreachable: ${it.message}. PAW keeps using local RAG only (fail-open)." }
+        val version = health.optString("version", "?")
+        if (!hasApiKey)
+            return "Reachable · MCA-X v$version · no API key saved (server may reject queries)."
+        return runCatching { get("/api/v1/metrics") }.fold(
+            onSuccess = { "Reachable · MCA-X v$version · API key accepted." },
+            onFailure = { "Reachable · MCA-X v$version · API key rejected (${it.message}). " +
+                "Check the key; PAW stays on local RAG until it works." })
     }
 
 
