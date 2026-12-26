@@ -37,7 +37,7 @@ fun PawField(value: String, onChange: (String) -> Unit, label: String,
 }
 
 @Composable
-fun ToggleRow(label: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun ToggleRow(label: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(label, color = Snow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -375,7 +375,7 @@ fun KnowledgeScreen(vm: PawViewModel, onImport: () -> Unit) {
                     }
                     Text("Corpus", color = Snow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("aei" to "AEI seed + KB", "kb" to "Knowledge base", "skill" to "Latest skill", "synthetic" to "Synthetic SFT", "chats" to "Chat history", "paste" to "Paste text")
+                        listOf("kb" to "Knowledge base", "skill" to "Latest skill", "synthetic" to "Synthetic SFT", "chats" to "Chat history", "paste" to "Paste text")
                             .forEach { (id, label) ->
                                 FilterChip(selected = source == id, onClick = { source = id },
                                     label = { Text(label, fontSize = 11.sp) },

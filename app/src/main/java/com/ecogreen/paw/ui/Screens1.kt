@@ -308,7 +308,9 @@ fun ModelsScreen(vm: PawViewModel, onImport: () -> Unit) {
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (loaded) GhostButton("Unload") { vm.unloadModel() }
+                    if (m.file.name.startsWith("mmproj-", true))
+                        Chip("VISION PROJECTOR")
+                    else if (loaded) GhostButton("Unload") { vm.unloadModel() }
                     else PawButton("Load", enabled = !vm.busy) { vm.loadModel(m) }
                     GhostButton("Delete") { vm.deleteModel(m) }
                 }

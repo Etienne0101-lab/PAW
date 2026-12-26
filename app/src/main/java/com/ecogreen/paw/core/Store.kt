@@ -127,19 +127,6 @@ class Store(context: Context) {
         prefs.edit().putString("kbGaps", JSONArray(gaps.takeLast(100)).toString()).apply()
     }
 
-    /** AEI auto-improve state: cycle counters, pending candidate, baseline. */
-    var aeiAutoState: JSONObject
-        get() = runCatching { JSONObject(prefs.getString("aeiAutoState", "{}")!!) }
-            .getOrDefault(JSONObject())
-        set(v) { prefs.edit().putString("aeiAutoState", v.toString()).apply() }
-
-    fun appendAeiAudit(line: String) {
-        runCatching { File(root, "aei-auto-audit.log").appendText(line + "\n") }
-    }
-    fun aeiAuditTail(n: Int = 20): List<String> = runCatching {
-        File(root, "aei-auto-audit.log").readLines().takeLast(n)
-    }.getOrDefault(emptyList())
-
     var activeModelPath: String
         get() = prefs.getString("activeModel", "") ?: ""
         set(v) { prefs.edit().putString("activeModel", v).apply() }
@@ -164,9 +151,6 @@ class Store(context: Context) {
         if (arr.length() == 0) return Agent.presets().toMutableList()
         val out = mutableListOf<Agent>()
         for (i in 0 until arr.length()) out += Agent.fromJson(arr.getJSONObject(i))
-        // Merge in new presets (e.g. AEI specialists) for existing installs.
-        val have = out.map { it.id }.toSet()
-        out += Agent.presets().filter { it.id !in have }
         return out
     }
     fun saveAgents(list: List<Agent>) =

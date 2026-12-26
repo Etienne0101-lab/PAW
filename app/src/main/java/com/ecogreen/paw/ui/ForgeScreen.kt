@@ -19,9 +19,6 @@ import com.ecogreen.paw.PawViewModel
 import com.ecogreen.paw.core.ChangeKind
 import com.ecogreen.paw.core.Forge
 import com.ecogreen.paw.core.ForgeModes
-import com.ecogreen.paw.core.Aei
-import com.ecogreen.paw.core.AeiAutoImprove
-import com.ecogreen.paw.core.AeiCurriculum
 
 @Composable
 fun ForgeScreen(vm: PawViewModel) {
@@ -42,7 +39,6 @@ fun ForgeScreen(vm: PawViewModel) {
             vm.writeExport(uri, bytes, (vm.forgeProject?.name ?: "project") + ".zip")
     }
     var teamSpec by remember { mutableStateOf("") }
-    var aeiReport by remember { mutableStateOf("") }
 
     LazyColumn(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -92,78 +88,6 @@ fun ForgeScreen(vm: PawViewModel) {
                 }
                 if (vm.devTeamNote.isNotBlank())
                     Text(vm.devTeamNote, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
-            }
-        }
-        item {
-            GlassCard(Modifier.fillMaxWidth()) {
-                Text("APEX Engineering Intelligence", color = Snow, fontWeight = FontWeight.Bold)
-                Text("AEI specialists are in Agents (Architect → Purple-Team). Primary model: " +
-                    "Qwen2.5-Coder-3B-Instruct Q4_K_M in Models. " + Aei.trainingGuidance(),
-                    color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GhostButton("Purple-scan open file", Modifier.weight(1f)) {
-                        aeiReport = if (vm.forgeOpenContent.isBlank())
-                            "Open a Forge file first, then scan it."
-                        else Aei.scanReport(vm.forgeOpenPath, vm.forgeOpenContent)
-                    }
-                    GhostButton("Train AEI (norms)", Modifier.weight(1f)) {
-                        val base = vm.installed.firstOrNull {
-                            it.file.name.contains("coder-3b", ignoreCase = true) }
-                            ?: vm.installed.firstOrNull()
-                        if (base == null) aeiReport =
-                            "Download Qwen2.5-Coder-3B (AEI primary) from Models first."
-                        else {
-                            aeiReport = "Norms-training ${base.name} on the AEI seed corpus + KB. " +
-                                "Watch progress in Developer → Training; result lands in Models."
-                            vm.runFineTune(base, "aei", "", 0, 2, 1e-3f, 256)
-                        }
-                    }
-                }
-                if (aeiReport.isNotBlank())
-                    Text(aeiReport, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
-                Text("Autonomous edge improvement", color = Snow, fontWeight = FontWeight.Bold)
-                Text(AeiAutoImprove.guidance(), color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
-                ToggleRow("Arm 15-minute gated checks",
-                    "Off by default. Arming is your approval for gated candidate training only — never silent promotion.",
-                    vm.config.aeiAutoEnabled) { on -> vm.setAeiAutoEnabled(on) }
-                ToggleRow("Require charging",
-                    "Recommended. Cycles also skip on hot thermal, low battery/RAM/storage, or while the model is in use.",
-                    vm.config.aeiAutoRequireCharging) { on ->
-                        vm.updateConfig { it.aeiAutoRequireCharging = on }
-                        if (vm.config.aeiAutoEnabled) vm.setAeiAutoEnabled(true) }
-                ToggleRow("Pre-approve bounded auto-promotion",
-                    "Off = every candidate waits for your Approve tap. On = auto-promote only if held-out valLoss improves >=2%; regressions are deleted, rollback stays available.",
-                    vm.config.aeiAutoPreApprovedPromote) { on ->
-                        vm.updateConfig { it.aeiAutoPreApprovedPromote = on } }
-                ToggleRow("Rigorous-criteria bypass",
-                    "Certain improvements only (norms curriculum candidates, environments, mastery). " +
-                    "Bypasses approval ONLY if every criterion passes with evidence: >=5% held-out " +
-                    "valLoss improvement, applied-knowledge tasks mean >=0.75, no critical corpus " +
-                    "findings, valid GGUF, >=3 prior cycles, rollback retained. Anything else waits for you.",
-                    vm.config.aeiAutoRigorousBypass) { on ->
-                        vm.updateConfig { it.aeiAutoRigorousBypass = on } }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GhostButton("Check now (gated)", Modifier.weight(1f)) { vm.runAeiAutoCheckNow() }
-                    GhostButton("Refresh status", Modifier.weight(1f)) { vm.refreshAeiAuto() }
-                    GhostButton("Rollback model", Modifier.weight(1f)) { vm.rollbackAeiModel() }
-                }
-                if (vm.aeiPendingCandidate.isNotBlank()) {
-                    Text("Candidate awaiting your approval: " +
-                        vm.aeiPendingCandidate.substringAfterLast("/"),
-                        color = Amber, fontSize = 12.sp, lineHeight = 18.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PawButton("Approve + promote", Modifier.weight(1f)) { vm.approveAeiCandidate() }
-                        GhostButton("Reject + delete", Modifier.weight(1f)) { vm.rejectAeiCandidate() }
-                    }
-                }
-                if (vm.aeiAutoReport.isNotBlank())
-                    Text("Last cycle: " + vm.aeiAutoReport, color = Teal, fontSize = 12.sp, lineHeight = 18.sp)
-                Text("Autonomous curriculum", color = Snow, fontWeight = FontWeight.Bold)
-                Text(AeiCurriculum.guidance(), color = Mist, fontSize = 12.sp, lineHeight = 18.sp)
-                Text(vm.aeiCurriculumSummary, color = Mist, fontSize = 11.sp, lineHeight = 16.sp)
-                GhostButton("Generate coding environment (weakest domain)", Modifier.fillMaxWidth()) {
-                    vm.generateAeiEnvironment()
-                }
             }
         }
         if (vm.forgeProject != null) {

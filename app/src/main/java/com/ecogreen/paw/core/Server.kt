@@ -85,7 +85,7 @@ class LocalApiServer(private val rt: PawRuntime, private val engine: InferenceEn
                     .put("modelLoaded", engine.isLoaded))
             method == "GET" && path == "/v1/models" -> {
                 val data = JSONArray()
-                rt.store.installedModels().forEach { m ->
+                rt.store.installedModels().filter { !it.file.name.startsWith("mmproj-", true) }.forEach { m ->
                     data.put(JSONObject().put("id", m.name).put("object", "model").put("owned_by", "paw-local"))
                 }
                 json(out, 200, JSONObject().put("object", "list").put("data", data))

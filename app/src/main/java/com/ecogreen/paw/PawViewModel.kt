@@ -109,7 +109,8 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         step("native") { PawLog.add("PAW started · ${NativeBridge.initInfo()}") }
         step("hardware") { refreshHardware() }
         val saved = store.activeModelPath
-        activeModel = installed.firstOrNull { it.file.absolutePath == saved } ?: installed.firstOrNull()
+        activeModel = installed.firstOrNull { it.file.absolutePath == saved && !it.file.name.startsWith("mmproj-", true) }
+            ?: installed.firstOrNull { !it.file.name.startsWith("mmproj-", true) }
         if (conversations.isEmpty()) newConversation()
         viewModelScope.launch {
             while (true) { delay(4000); refreshHardware() }
@@ -199,86 +200,6 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
     override suspend fun runBenchmark(): BenchResult = benchmarkInternal()
 
     fun statusHint(msg: String) { status = msg }
-
-    // AEI autonomous edge improvement (v1.14.0): user-armed, user-gated.
-    var aeiAutoReport by mutableStateOf(store.aeiAutoState.optString("lastReport")); private set
-    var aeiPendingCandidate by mutableStateOf(store.aeiAutoState.optString("pendingCandidate")); private set
-    fun refreshAeiAuto() {
-        aeiAutoReport = store.aeiAutoState.optString("lastReport")
-        aeiPendingCandidate = store.aeiAutoState.optString("pendingCandidate")
-        aeiCurriculumSummary = AeiCurriculum.summary(AeiCurriculum.mastery(store.aeiAutoState))
-        installed.clear(); installed.addAll(runCatching { store.installedModels() }.getOrDefault(emptyList()))
-    }
-    fun setAeiAutoEnabled(on: Boolean) {
-        updateConfig { it.aeiAutoEnabled = on }
-        if (on) {
-            AeiAutoScheduler.schedule(appContext, config.aeiAutoRequireCharging)
-            status = "AEI auto-improve armed: gated check every 15 min. " + AeiAutoImprove.guidance()
-        } else {
-            AeiAutoScheduler.cancel(appContext)
-            status = "AEI auto-improve disarmed. Pending candidate (if any) still needs your decision."
-        }
-        store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(),
-            if (on) "armed" else "disarmed", "by user in Forge"))
-    }
-    fun runAeiAutoCheckNow() {
-        AeiAutoScheduler.runOnce(appContext)
-        status = "AEI auto-improve check queued (same gates apply; may skip with reason in audit)."
-    }
-    fun approveAeiCandidate() {
-        val state = store.aeiAutoState
-        val pending = state.optString("pendingCandidate")
-        if (pending.isBlank() || !File(pending).exists()) { status = "No pending AEI candidate."; return }
-        state.put("previousModelPath", state.optString("pendingBase"))
-        store.activeModelPath = pending
-        if (state.has("pendingValLoss") && !state.isNull("pendingValLoss"))
-            state.put("baselineValLoss", state.optDouble("pendingValLoss"))
-        state.remove("pendingCandidate"); state.remove("pendingValLoss"); state.remove("pendingBase")
-        state.put("lastReport", "candidate approved and promoted by user: ${File(pending).name}. Rollback available.")
-        store.aeiAutoState = state
-        store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(), "promoted", pending))
-        status = state.optString("lastReport"); refreshAeiAuto()
-    }
-    fun rejectAeiCandidate() {
-        val state = store.aeiAutoState
-        val pending = state.optString("pendingCandidate")
-        if (pending.isNotBlank()) File(pending).delete()
-        state.remove("pendingCandidate"); state.remove("pendingValLoss"); state.remove("pendingBase")
-        state.put("lastReport", "candidate rejected and deleted by user.")
-        store.aeiAutoState = state
-        store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(), "rejected", pending))
-        status = state.optString("lastReport"); refreshAeiAuto()
-    }
-    var aeiCurriculumSummary by mutableStateOf(
-        AeiCurriculum.summary(AeiCurriculum.mastery(store.aeiAutoState))); private set
-    fun generateAeiEnvironment() {
-        val state = store.aeiAutoState
-        val mastery = AeiCurriculum.mastery(state)
-        val cycle = state.optInt("cycleIndex", 0) + 1
-        val plan = AeiCurriculum.planCycle(cycle, mastery)
-        val problems = AeiCurriculum.validateEnvironment(plan.env)
-        if (problems.isNotEmpty()) { status = "Environment validation failed: $problems"; return }
-        val project = AeiCurriculum.writeEnvironment(store.root, plan.env)
-        refreshForgeProjects()
-        aeiCurriculumSummary = AeiCurriculum.summary(mastery)
-        status = "Generated ${project.name} (${plan.domain.name}, ${plan.difficulty}) in Forge. " +
-            "Export ZIP to run its tests off-phone; PAW never executes code."
-        store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(),
-            "environment-manual", project.name))
-    }
-    fun rollbackAeiModel() {
-        val state = store.aeiAutoState
-        val prev = state.optString("previousModelPath")
-        if (prev.isBlank() || !File(prev).exists()) { status = "No previous AEI model to roll back to."; return }
-        val current = store.activeModelPath
-        store.activeModelPath = prev
-        state.put("previousModelPath", current)
-        state.remove("baselineValLoss")
-        state.put("lastReport", "rolled back to ${File(prev).name} by user.")
-        store.aeiAutoState = state
-        store.appendAeiAudit(AeiAutoImprove.auditLine(System.currentTimeMillis(), "rollback", prev))
-        status = state.optString("lastReport"); refreshAeiAuto()
-    }
     fun refreshHardware() { hardware = Hardware.probe(appContext) }
     fun updateConfig(mut: (GenConfig) -> Unit) {
         val c = config.copy(); mut(c); config = c; store.config = c
@@ -303,7 +224,7 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
 
     fun refreshInstalled() {
         installed.clear(); installed.addAll(runCatching { store.installedModels() }.getOrDefault(emptyList()))
-        if (activeModel == null) activeModel = installed.firstOrNull()
+        if (activeModel == null) activeModel = installed.firstOrNull { !it.file.name.startsWith("mmproj-", true) }
     }
 
     fun downloadCatalog(m: CatalogModel) {
@@ -864,7 +785,6 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         "kb" -> Knowledge.allText()
         "skill" -> skills.firstOrNull()?.let { Knowledge.textForDocs(it.docs) } ?: ""
         "synthetic" -> syntheticDataset
-        "aei" -> Aei.trainingCorpus() + "\n" + Knowledge.allText().take(200_000)
         "chats" -> conversations.joinToString("\n\n") { c ->
             c.messages.joinToString("\n") { m -> "${m.role}: ${m.content}" }
         }.take(400_000)
@@ -1341,17 +1261,41 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         }
     }
 
+    /** Matched vision pair by stem, preferring 500M. Returns model to mmproj. */
+    fun visionPair(): Pair<InstalledModel, InstalledModel>? {
+        val stems = listOf("SmolVLM2-500M", "SmolVLM-256M")
+        for (stem in stems) {
+            val model = installed.firstOrNull {
+                it.file.name.startsWith(stem, true) &&
+                    !it.file.name.startsWith("mmproj-", true)
+            }
+            val mmproj = installed.firstOrNull {
+                it.file.name.startsWith("mmproj-$stem", true)
+            }
+            if (model != null && mmproj != null) return model to mmproj
+        }
+        return null
+    }
+
     /** Image chat via libmtmd vision pair (SmolVLM-class). */
     fun sendVisionChat(text: String, agent: Agent, image: Attachment) {
-        val mmproj = installed.firstOrNull { it.file.name.startsWith("mmproj-", true) }
-        val visionModel = installed.firstOrNull {
-            it.file.name.contains("SmolVLM", true) && !it.file.name.startsWith("mmproj-", true)
-        }
-        if (mmproj == null || visionModel == null) {
-            status = "Vision pair not installed. Models tab: download SmolVLM2 500M Vision " +
-                "+ its mmproj (or the 256M pair), then attach the image again."
+        val pair = visionPair()
+        if (pair == null) {
+            val haveModel = installed.any { it.file.name.contains("SmolVLM", true) &&
+                !it.file.name.startsWith("mmproj-", true) }
+            val haveMmproj = installed.any { it.file.name.startsWith("mmproj-", true) }
+            status = when {
+                haveModel && !haveMmproj -> "Vision model installed but its mmproj is " +
+                    "missing. Models tab: download the matching mmproj file."
+                haveMmproj && !haveModel -> "mmproj installed but its vision model is " +
+                    "missing. Models tab: download the matching SmolVLM model."
+                else -> "Vision pair not installed. Models tab: download SmolVLM2 500M " +
+                    "Vision + its mmproj (or the 256M pair), then attach the image again."
+            }
             return
         }
+        val (visionModel, mmproj) = pair
+        status = "Vision: ${visionModel.name} + ${mmproj.file.name}"
         val conv = activeConversation ?: run { newConversation(agent.id); activeConversation!! }
         if (conv.messages.isEmpty()) conv.title = text.take(48)
         conv.messages += ChatMessage("user", "🖼 ${image.name}\n$text")
@@ -1360,12 +1304,18 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         persistConversations()
         streaming = true
         genJob = viewModelScope.launch {
-            unloadModel()
-            val prompt = text.ifBlank { "Describe this image in detail." }
+            // Await unload inline: fire-and-forget raced nativeVision for g_mu.
+            engine.cancel()
+            withContext(Dispatchers.IO) { engine.unload() }
+            val textAtts = chatAttachments.filter { !it.isImage }
+            val prompt = text.ifBlank { "Describe this image in detail." } +
+                if (textAtts.isEmpty()) "" else "\n\n[Attached files]\n" +
+                    textAtts.joinToString("\n\n") { "--- ${it.name} ---\n" + it.text.take(6000) }
+            textAtts.forEach { chatAttachments.remove(it) }
             val result = withContext(Dispatchers.Default) {
                 runCatching {
                     NativeBridge.nativeVision(visionModel.file.absolutePath,
-                        mmproj.file.absolutePath, image.bytes, prompt,
+                        mmproj.file.absolutePath, preprocessImage(image.bytes), prompt,
                         config.maxTokens, config.threads) { piece ->
                         assistant.content += piece; bump(conv)
                     }
@@ -1378,7 +1328,8 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
                 assistant.content += "\n\n[vision · ${visionModel.name} · " +
                     "${o.optInt("generatedTokens")} tok · " +
                     "${"%.1f".format(o.optDouble("tokensPerSec"))} tok/s · TTFT " +
-                    "${"%.0f".format(o.optDouble("ttftMs"))} ms]"
+                    "${"%.0f".format(o.optDouble("ttftMs"))} ms · load " +
+                    "${"%.0f".format(o.optDouble("loadMs"))} ms]"
             } else {
                 assistant.content = "Vision failed: ${o?.optString("error") ?: result}"
             }
@@ -1386,13 +1337,48 @@ class PawViewModel(app: Application) : AndroidViewModel(app), PawRuntime {
         }
     }
 
+    /** Decode any device-supported format (incl HEIC/WebP), apply EXIF
+     *  rotation, downscale longest side to 1536px, re-encode JPEG q90. */
+    private fun preprocessImage(bytes: ByteArray): ByteArray = runCatching {
+        var bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: return bytes
+        val exif = androidx.exifinterface.media.ExifInterface(bytes.inputStream())
+        val orientation = exif.getAttributeInt(
+            androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+            androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL)
+        val matrix = android.graphics.Matrix()
+        when (orientation) {
+            androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            androidx.exifinterface.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            androidx.exifinterface.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        }
+        if (!matrix.isIdentity) {
+            bmp = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+        }
+        val longest = maxOf(bmp.width, bmp.height)
+        if (longest > 1536) {
+            val scale = 1536f / longest
+            bmp = android.graphics.Bitmap.createScaledBitmap(
+                bmp, (bmp.width * scale).toInt().coerceAtLeast(1),
+                (bmp.height * scale).toInt().coerceAtLeast(1), true)
+        }
+        val out = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+        out.toByteArray()
+    }.getOrDefault(bytes)
+
     fun addChatAttachment(uri: android.net.Uri) {
         viewModelScope.launch {
             val att = withContext(Dispatchers.IO) { readAttachment(uri) }
             if (att != null) {
                 chatAttachments += att
-                status = "Attached ${att.name}" +
-                    if (att.isImage) " (image: no vision model yet)" else " (${att.text.length} chars)"
+                status = "Attached ${att.name}" + if (att.isImage) {
+                    val pair = visionPair()
+                    if (pair != null) " (image: routes to ${pair.first.name})"
+                    else " (image: download a vision pair in Models)"
+                } else " (${att.text.length} chars)"
             } else status = "Could not read that file."
         }
     }

@@ -391,6 +391,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeVision(
     cp.n_ctx = 4096; cp.n_batch = 512; cp.n_ubatch = 128;
     cp.n_threads = nThreads; cp.n_threads_batch = nThreads;
     llama_context* ctx = llama_init_from_model(model, cp);
+    auto t_loaded = std::chrono::steady_clock::now();
     if (!ctx) { mtmd_free(mctx); llama_model_free(model); return fail("Vision context failed."); }
 
     const jsize img_len = env->GetArrayLength(jImage);
@@ -476,12 +477,13 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeVision(
     llama_batch_free(batch);
     llama_sampler_free(smpl);
     llama_free(ctx); mtmd_free(mctx); llama_model_free(model);
-    const double ttft = std::chrono::duration<double, std::milli>(t_first - t0).count();
+    const double load_ms = std::chrono::duration<double, std::milli>(t_loaded - t0).count();
+    const double ttft = std::chrono::duration<double, std::milli>(t_first - t_loaded).count();
     const double gen_ms = std::chrono::duration<double, std::milli>(t_end - t_first).count();
     char buf[256];
     snprintf(buf, sizeof buf,
-        "{\"ok\":true,\"generatedTokens\":%d,\"ttftMs\":%.1f,\"tokensPerSec\":%.2f}",
-        generated, ttft, gen_ms > 0 ? generated * 1000.0 / gen_ms : 0);
+        "{\"ok\":true,\"generatedTokens\":%d,\"ttftMs\":%.1f,\"loadMs\":%.1f,\"tokensPerSec\":%.2f}",
+        generated, ttft, load_ms, gen_ms > 0 ? generated * 1000.0 / gen_ms : 0);
     return to_jstr(env, buf);
 }
 
@@ -570,6 +572,7 @@ Java_com_ecogreen_paw_core_NativeBridge_nativeTrain(
     cp.type_k = GGML_TYPE_F32;  // OUT_PROD backward needs F32 KV
     cp.type_v = GGML_TYPE_F32;
     llama_context* ctx = llama_init_from_model(model, cp);
+    auto t_loaded = std::chrono::steady_clock::now();
     if (!ctx) { llama_model_free(model); return fail("Training context creation failed (RAM)."); }
 
     const llama_vocab* vocab = llama_model_get_vocab(model);

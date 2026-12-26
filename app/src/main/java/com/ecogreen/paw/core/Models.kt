@@ -45,13 +45,7 @@ data class GenConfig(
     var teacherTopics: String = "",
     var apiPort: Int = 8080,
     var apiToken: String = "",
-    var batteryFloorPct: Int = 15,
-    // AEI autonomous edge improvement (v1.14.0): off until user arms it.
-    var aeiAutoEnabled: Boolean = false,
-    var aeiAutoRequireCharging: Boolean = true,
-    var aeiAutoMinBattery: Int = 40,
-    var aeiAutoPreApprovedPromote: Boolean = false,
-    var aeiAutoRigorousBypass: Boolean = true // Stephen 2026-12-25: rigorous-criteria bypass
+    var batteryFloorPct: Int = 15
 ) {
     fun toJson() = JSONObject().apply {
         put("profile", profile.name); put("threads", threads); put("ctx", ctx); put("batch", batch)
@@ -65,9 +59,6 @@ data class GenConfig(
         put("companionUrl", companionUrl); put("cloudflareAccountId", cloudflareAccountId)
         put("autoDistill", autoDistill); put("teacherAutoAccept", teacherAutoAccept)
         put("teacherTopics", teacherTopics)
-        put("aeiAutoEnabled", aeiAutoEnabled); put("aeiAutoRequireCharging", aeiAutoRequireCharging)
-        put("aeiAutoMinBattery", aeiAutoMinBattery); put("aeiAutoPreApprovedPromote", aeiAutoPreApprovedPromote)
-        put("aeiAutoRigorousBypass", aeiAutoRigorousBypass)
     }
     companion object {
         fun fromJson(o: JSONObject) = GenConfig(
@@ -99,12 +90,7 @@ data class GenConfig(
             cloudflareAccountId = o.optString("cloudflareAccountId", ""),
             autoDistill = o.optBoolean("autoDistill", false),
             teacherAutoAccept = o.optBoolean("teacherAutoAccept", false),
-            teacherTopics = o.optString("teacherTopics", ""),
-            aeiAutoEnabled = o.optBoolean("aeiAutoEnabled", false),
-            aeiAutoRequireCharging = o.optBoolean("aeiAutoRequireCharging", true),
-            aeiAutoMinBattery = o.optInt("aeiAutoMinBattery", 40),
-            aeiAutoPreApprovedPromote = o.optBoolean("aeiAutoPreApprovedPromote", false),
-            aeiAutoRigorousBypass = o.optBoolean("aeiAutoRigorousBypass", true)
+            teacherTopics = o.optString("teacherTopics", "")
         )
     }
 }
@@ -146,7 +132,7 @@ object Catalog {
             "Llama-3.2-3B-Instruct-Q4_K_M.gguf", "Llama 3.2 Community License", "Upper practical tier; keep context ≤4K.", 4.2),
         CatalogModel("qwen25-3b-q4km", "Qwen2.5 3B Instruct", "Qwen", "3B", "Q4_K_M",
             1_930_000_000, "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
-            "qwen2.5-3b-instruct-q4_k_m.gguf", "Qwen Research (non-commercial)", "Strong reasoning for size; sustained thermals matter. Built with Qwen.", 4.2),
+            "qwen2.5-3b-instruct-q4_k_m.gguf", "Apache-2.0", "Strong reasoning for size; sustained thermals matter.", 4.2),
         CatalogModel("smolvlm2-500m-q8", "SmolVLM2 500M Vision", "SmolVLM", "500M", "Q8_0",
             437_000_000, "https://huggingface.co/ggml-org/SmolVLM2-500M-Video-Instruct-GGUF/resolve/main/SmolVLM2-500M-Video-Instruct-Q8_0.gguf",
             "SmolVLM2-500M-Video-Instruct-Q8_0.gguf", "Apache-2.0",
@@ -163,14 +149,6 @@ object Catalog {
             104_000_000, "https://huggingface.co/ggml-org/SmolVLM-256M-Instruct-GGUF/resolve/main/mmproj-SmolVLM-256M-Instruct-f16.gguf",
             "mmproj-SmolVLM-256M-Instruct-f16.gguf", "Apache-2.0",
             "VISION projector — pair with SmolVLM 256M Vision above.", 0.4),
-        CatalogModel("qwen25-coder-3b-q4km", "Qwen2.5-Coder-3B Instruct (AEI primary)", "Qwen Coder", "3B", "Q4_K_M",
-            2_100_000_000, "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
-            "qwen2.5-coder-3b-instruct-q4_k_m.gguf", "Qwen Research (non-commercial)",
-            "AEI primary engineering model. Non-commercial; Built with Qwen. Norms-tunable in TrainLab.", 4.2),
-        CatalogModel("qwen25-coder-15b-q4km", "Qwen2.5-Coder-1.5B Instruct (AEI fast lane)", "Qwen Coder", "1.5B", "Q4_K_M",
-            1_120_000_000, "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
-            "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", "Apache-2.0",
-            "AEI battery/thermal coding lane, FIM completion.", 2.8),
         CatalogModel("phi35-q4km", "Phi-3.5 Mini Instruct", "Phi", "3.8B", "Q4_K_M",
             2_390_000_000, "https://huggingface.co/bartowski/Phi-3.5-mini-instruct-GGUF/resolve/main/Phi-3.5-mini-instruct-Q4_K_M.gguf",
             "Phi-3.5-mini-instruct-Q4_K_M.gguf", "MIT", "Heaviest recommended tier on 8 GB. Context ≤4K.", 4.8)
@@ -249,7 +227,7 @@ data class Agent(var id: String, var name: String, var role: String, var systemP
             Agent("android", "Android Development Agent", "Kotlin / NDK / Compose", "You are a principal Android engineer specialising in Kotlin, Compose, NDK and on-device ML. Mind memory, thermals and lifecycle.", mutableSetOf("diagnostics", "benchmark", "calculator")),
             Agent("optimizer", "System Optimization Agent", "Hardware & performance", "You optimise on-device inference. Use measured diagnostics and benchmarks only; never invent numbers.", mutableSetOf("diagnostics", "benchmark", "model_info")),
             Agent("knowledge", "Personal Knowledge Agent", "Memory & documents", "You answer from the user's local knowledge base and memories first, citing sources. Flag anything not in retrieved material.", mutableSetOf("knowledge_search"), useRag = true)
-        ) + Aei.agents()
+        )
     }
 }
 
