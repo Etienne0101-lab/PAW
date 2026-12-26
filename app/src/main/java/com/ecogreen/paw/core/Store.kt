@@ -131,6 +131,27 @@ class Store(context: Context) {
         get() = prefs.getString("activeModel", "") ?: ""
         set(v) { prefs.edit().putString("activeModel", v).apply() }
 
+    /** AEI auto-improve state ledger (cycle index, mastery, pending
+     *  candidate, baseline valLoss). Persisted as one JSON object. */
+    var aeiAutoState: JSONObject
+        get() = runCatching { JSONObject(prefs.getString("aeiAutoState", "{}")!!) }
+            .getOrDefault(JSONObject())
+        set(v) { prefs.edit().putString("aeiAutoState", v.toString()).apply() }
+
+    /** Append one line to aei-auto-audit.log (docs/AEI-AUTO-IMPROVE.md);
+     *  trimmed to the last ~512 KB so checks every 15 min cannot grow it
+     *  without bound. */
+    @Synchronized fun appendAeiAudit(line: String) {
+        runCatching {
+            val f = File(root, "aei-auto-audit.log")
+            f.appendText(line + "\n")
+            if (f.length() > 512 * 1024) {
+                val tail = f.readText().takeLast(256 * 1024)
+                f.writeText(tail.substringAfter('\n', tail))
+            }
+        }
+    }
+
     private fun readList(name: String): JSONArray =
         runCatching { JSONArray(File(root, name).readText()) }.getOrDefault(JSONArray())
     private fun writeList(name: String, arr: JSONArray) {

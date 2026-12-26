@@ -45,7 +45,14 @@ data class GenConfig(
     var teacherTopics: String = "",
     var apiPort: Int = 8080,
     var apiToken: String = "",
-    var batteryFloorPct: Int = 15
+    var batteryFloorPct: Int = 15,
+    // AEI auto-improve (docs/AEI-AUTO-IMPROVE.md): user-armed master gate,
+    // off by default; rigorous bypass defaults on but only acts when armed.
+    var aeiAutoEnabled: Boolean = false,
+    var aeiAutoRequireCharging: Boolean = true,
+    var aeiAutoMinBattery: Int = 40,
+    var aeiAutoPreApprovedPromote: Boolean = false,
+    var aeiAutoRigorousBypass: Boolean = true
 ) {
     fun toJson() = JSONObject().apply {
         put("profile", profile.name); put("threads", threads); put("ctx", ctx); put("batch", batch)
@@ -59,6 +66,10 @@ data class GenConfig(
         put("companionUrl", companionUrl); put("cloudflareAccountId", cloudflareAccountId)
         put("autoDistill", autoDistill); put("teacherAutoAccept", teacherAutoAccept)
         put("teacherTopics", teacherTopics)
+        put("aeiAutoEnabled", aeiAutoEnabled); put("aeiAutoRequireCharging", aeiAutoRequireCharging)
+        put("aeiAutoMinBattery", aeiAutoMinBattery)
+        put("aeiAutoPreApprovedPromote", aeiAutoPreApprovedPromote)
+        put("aeiAutoRigorousBypass", aeiAutoRigorousBypass)
     }
     companion object {
         fun fromJson(o: JSONObject) = GenConfig(
@@ -90,7 +101,12 @@ data class GenConfig(
             cloudflareAccountId = o.optString("cloudflareAccountId", ""),
             autoDistill = o.optBoolean("autoDistill", false),
             teacherAutoAccept = o.optBoolean("teacherAutoAccept", false),
-            teacherTopics = o.optString("teacherTopics", "")
+            teacherTopics = o.optString("teacherTopics", ""),
+            aeiAutoEnabled = o.optBoolean("aeiAutoEnabled", false),
+            aeiAutoRequireCharging = o.optBoolean("aeiAutoRequireCharging", true),
+            aeiAutoMinBattery = o.optInt("aeiAutoMinBattery", 40),
+            aeiAutoPreApprovedPromote = o.optBoolean("aeiAutoPreApprovedPromote", false),
+            aeiAutoRigorousBypass = o.optBoolean("aeiAutoRigorousBypass", true)
         )
     }
 }
